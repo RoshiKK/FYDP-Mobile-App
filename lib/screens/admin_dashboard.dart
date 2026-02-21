@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:incident_reporting_app/models/incident_model.dart';
+import 'package:incident_reporting_app/services/incident_service.dart';
 import 'package:incident_reporting_app/widgets/incident_card.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:lottie/lottie.dart';
@@ -464,8 +465,7 @@ class _AdminDashboardState extends State<AdminDashboard>
                 incident.id
                     .toLowerCase()
                     .contains(_searchQuery.toLowerCase()) ||
-                incident.location
-                    .toLowerCase()
+                incident.location.toString().toLowerCase()
                     .contains(_searchQuery.toLowerCase()))
             .toList();
 
@@ -554,7 +554,7 @@ class _AdminDashboardState extends State<AdminDashboard>
                 incident.id
                     .toLowerCase()
                     .contains(_searchQuery.toLowerCase()) ||
-                incident.location
+                incident.location.toString()
                     .toLowerCase()
                     .contains(_searchQuery.toLowerCase()))
             .toList();
@@ -1322,7 +1322,7 @@ class _AdminDashboardState extends State<AdminDashboard>
     );
   }
 
-  void _assignToDepartment(Incident incident, String department) async {
+void _assignToDepartment(Incident incident, String department) async {
     try {
       print('🏢 Assigning incident ${incident.id} to $department');
 
@@ -1334,8 +1334,11 @@ class _AdminDashboardState extends State<AdminDashboard>
           // Update the incident status
           final index = pendingIncidents.indexWhere((i) => i.id == incident.id);
           if (index != -1) {
-            pendingIncidents[index] =
-                incident.copyWith(department: department, status: 'assigned');
+            // Using the static copyWith from IncidentService
+            pendingIncidents[index] = IncidentService.copyWith(
+              incident,
+              status: 'assigned',
+            );
           }
           _selectedIncidents.remove(incident.id);
         });
@@ -1387,7 +1390,6 @@ class _AdminDashboardState extends State<AdminDashboard>
       }
     }
   }
-
   void _toggleIncidentSelection(String incidentId) {
     setState(() {
       if (_selectedIncidents.contains(incidentId)) {

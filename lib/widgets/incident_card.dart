@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:incident_reporting_app/models/incident_model.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:incident_reporting_app/services/incident_service.dart';
+import 'package:intl/intl.dart';
 
 class IncidentCard extends StatefulWidget {
   final Incident incident;
@@ -12,8 +13,6 @@ class IncidentCard extends StatefulWidget {
   final VoidCallback? onReject;
   final VoidCallback? onAssignDepartment;
   final VoidCallback? onViewDetails;
-  final Map<String, String>? incidentPriorities;
-  final Map<String, String>? incidentReporters;
 
   const IncidentCard({
     super.key,
@@ -25,8 +24,6 @@ class IncidentCard extends StatefulWidget {
     this.onReject,
     this.onAssignDepartment,
     this.onViewDetails,
-    this.incidentPriorities,
-    this.incidentReporters,
   });
 
   @override
@@ -41,6 +38,17 @@ class _IncidentCardState extends State<IncidentCard>
   late Animation<double> _expandAnimation;
   bool _isExpanded = false;
 
+  // Theme colors
+  static const Color primaryRed = Color(0xFFC62828);
+  static const Color primaryRedLight = Color(0xFFFFEBEE);
+  static const Color white = Colors.white;
+  static const Color backgroundGrey = Color(0xFFF5F5F5);
+  static const Color textDark = Color(0xFF212121);
+  static const Color textMedium = Color(0xFF757575);
+  static const Color textLight = Color(0xFF9E9E9E);
+  static const Color borderLight = Color(0xFFEEEEEE);
+  static const Color successGreen = Color(0xFF2E7D32);
+
   @override
   void initState() {
     super.initState();
@@ -52,7 +60,7 @@ class _IncidentCardState extends State<IncidentCard>
       duration: const Duration(milliseconds: 300),
       vsync: this,
     );
-    _scaleAnimation = Tween<double>(begin: 1.0, end: 0.95).animate(
+    _scaleAnimation = Tween<double>(begin: 1.0, end: 0.98).animate(
       CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
     );
     _expandAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
@@ -83,14 +91,13 @@ class _IncidentCardState extends State<IncidentCard>
         child: Container(
           margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: white,
             borderRadius: BorderRadius.circular(20),
             boxShadow: [
               BoxShadow(
-                color: Colors.grey.withOpacity(0.1),
-                spreadRadius: 2,
+                color: Colors.black.withOpacity(0.05),
                 blurRadius: 10,
-                offset: const Offset(0, 2),
+                offset: const Offset(0, 4),
               ),
             ],
           ),
@@ -115,7 +122,7 @@ class _IncidentCardState extends State<IncidentCard>
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: white,
           borderRadius: BorderRadius.circular(20),
         ),
         height: widget.isAdminView ? 320 : 250,
@@ -124,95 +131,89 @@ class _IncidentCardState extends State<IncidentCard>
   }
 
   Widget _buildImageSection() {
-  return ClipRRect(
-    borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-    child: Stack(
-      children: [
-        AspectRatio(
-          aspectRatio: 16 / 9,
-          child: _buildIncidentImage(),
-        ),
-        // Incident ID Badge
-        Positioned(
-          top: 12,
-          left: 12,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: Colors.black.withOpacity(0.7),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Text(
-              widget.incident.id,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: 12,
-              ),
-            ),
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+      child: Stack(
+        children: [
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: _buildIncidentImage(),
           ),
-        ),
-        // Priority Badge (Admin View Only)
-        if (widget.isAdminView)
+          // Incident ID Badge
           Positioned(
             top: 12,
-            right: 12,
+            left: 12,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(
-                color: _getPriorityColor(_getPriority()),
+                color: Colors.black.withOpacity(0.7),
                 borderRadius: BorderRadius.circular(20),
               ),
               child: Text(
-                _getPriority(),
+                '#${widget.incident.id.substring(0, 6)}',
                 style: const TextStyle(
-                  color: Colors.white,
+                  color: white,
                   fontWeight: FontWeight.bold,
-                  fontSize: 10,
+                  fontSize: 11,
                 ),
               ),
             ),
           ),
-        // Status Badge
-        Positioned(
-          bottom: 12,
-          right: 12,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              color: _getStatusColor(widget.incident.status),
-              borderRadius: BorderRadius.circular(15),
-            ),
-            child: Text(
-              widget.incident.status,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
+          // Priority Badge (Admin View Only)
+          if (widget.isAdminView)
+            Positioned(
+              top: 12,
+              right: 12,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: _getPriorityColor(widget.incident.priority),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _getPriorityIcon(widget.incident.priority),
+                      color: white,
+                      size: 12,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      widget.incident.priority.toUpperCase(),
+                      style: const TextStyle(
+                        color: white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-        ),
-        // Similar Incidents Warning (Admin View Only)
-        if (widget.isAdminView && widget.incident.similarIncidents > 0)
+          // Status Badge
           Positioned(
             bottom: 12,
-            left: 12,
+            right: 12,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: Colors.orange.withOpacity(0.9),
-                borderRadius: BorderRadius.circular(12),
+                color: widget.incident.statusColor,
+                borderRadius: BorderRadius.circular(15),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.warning, color: Colors.white, size: 12),
+                  Icon(
+                    widget.incident.statusIcon,
+                    color: white,
+                    size: 10,
+                  ),
                   const SizedBox(width: 4),
                   Text(
-                    '${widget.incident.similarIncidents} similar',
+                    widget.incident.displayStatus,
                     style: const TextStyle(
-                      color: Colors.white,
+                      color: white,
                       fontSize: 10,
                       fontWeight: FontWeight.w600,
                     ),
@@ -221,36 +222,37 @@ class _IncidentCardState extends State<IncidentCard>
               ),
             ),
           ),
-      ],
-    ),
-  );
-}
-Widget _buildIncidentImage() {
-  // Check if we have backend photos
-  if (widget.incident.photos != null && widget.incident.photos!.isNotEmpty) {
-    final photo = widget.incident.photos!.first;
-    
-    if (photo is Map) {
-      final filename = photo['filename'];
-      if (filename != null && filename.isNotEmpty) {
-        // Use GridFS URL
-        final imageUrl = IncidentService.getImageUrlFromFilename(filename);
-        print('🖼️ GridFS Image URL for ${widget.incident.id}: $imageUrl');
+        ],
+      ),
+    );
+  }
+
+  Widget _buildIncidentImage() {
+    // Check if we have photos
+    if (widget.incident.photos.isNotEmpty) {
+      final photo = widget.incident.photos.first;
+      
+      if (photo.url.isNotEmpty) {
+        print('🖼️ Image URL for ${widget.incident.id}: ${photo.url}');
         
         return Image.network(
-          imageUrl,
+          photo.url,
           fit: BoxFit.cover,
           loadingBuilder: (context, child, loadingProgress) {
             if (loadingProgress == null) {
-              print('✅ Image loaded successfully for ${widget.incident.id}');
               return child;
             }
-            return Center(
-              child: CircularProgressIndicator(
-                value: loadingProgress.expectedTotalBytes != null
-                    ? loadingProgress.cumulativeBytesLoaded /
-                        loadingProgress.expectedTotalBytes!
-                    : null,
+            return Container(
+              color: backgroundGrey,
+              child: Center(
+                child: CircularProgressIndicator(
+                  value: loadingProgress.expectedTotalBytes != null
+                      ? loadingProgress.cumulativeBytesLoaded /
+                          loadingProgress.expectedTotalBytes!
+                      : null,
+                  color: primaryRed,
+                  strokeWidth: 2,
+                ),
               ),
             );
           },
@@ -260,143 +262,126 @@ Widget _buildIncidentImage() {
           },
         );
       }
-    } else if (photo is String) {
-      // Backward compatibility for string URLs
-      final imageUrl = photo;
-      print('🖼️ String Image URL for ${widget.incident.id}: $imageUrl');
-      
-      return Image.network(
-        imageUrl,
-        fit: BoxFit.cover,
-        loadingBuilder: (context, child, loadingProgress) {
-          if (loadingProgress == null) return child;
-          return Center(
-            child: CircularProgressIndicator(
-              value: loadingProgress.expectedTotalBytes != null
-                  ? loadingProgress.cumulativeBytesLoaded /
-                      loadingProgress.expectedTotalBytes!
-                  : null,
-            ),
-          );
-        },
-        errorBuilder: (context, error, stackTrace) {
-          print('❌ Image load error: $error');
-          return _buildDefaultImage();
-        },
-      );
     }
+    
+    print('📸 No valid photos found for incident ${widget.incident.id}');
+    return _buildDefaultImage();
   }
-  
-  print('📸 No valid photos found for incident ${widget.incident.id}');
-  // Fallback if no valid photo found
-  return _buildDefaultImage();
-}
 
-Widget _buildDefaultImage() {
-  return Container(
-    color: Colors.grey[200],
-    child: Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            Icons.image_not_supported,
-            color: Colors.grey[400],
-            size: 50,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'No Image',
-            style: TextStyle(
-              color: Colors.grey[500],
-              fontSize: 12,
+  Widget _buildDefaultImage() {
+    return Container(
+      color: backgroundGrey,
+      child: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              Icons.image_not_supported_rounded,
+              color: textLight,
+              size: 40,
             ),
-          ),
-        ],
+            const SizedBox(height: 8),
+            Text(
+              widget.incident.category,
+              style: TextStyle(
+                color: textMedium,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
       ),
-    ),
-  );
-}
+    );
+  }
 
   Widget _buildContentSection() {
     return Padding(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: Text(
-                  widget.incident.department ??
-                      'Unknown Department', // Provide default value
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.black87,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.incident.category,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: textDark,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      widget.incident.description.length > 50
+                          ? '${widget.incident.description.substring(0, 50)}...'
+                          : widget.incident.description,
+                      style: TextStyle(
+                        color: textMedium,
+                        fontSize: 12,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
                 ),
               ),
               if (widget.isAdminView)
-                Icon(
-                  _isExpanded ? Icons.expand_less : Icons.expand_more,
-                  color: Colors.grey[600],
+                Container(
+                  margin: const EdgeInsets.only(left: 8),
+                  child: Icon(
+                    _isExpanded ? Icons.expand_less : Icons.expand_more,
+                    color: textMedium,
+                  ),
                 ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
+          
+          // Location
           _buildInfoRow(
-  Icons.location_on_outlined,
-  widget.incident.location, // This will now show "Gulshan-e-Iqbal" instead of coordinates
-  Colors.red[400]!,
-),
-          const SizedBox(height: 8),
-          _buildInfoRow(
-            Icons.access_time_outlined,
-            _formatDateTime(widget.incident.time), // FIXED: Use corrected method
-            Colors.blue[400]!,
+            Icons.location_on_rounded,
+            widget.incident.location.address,
+            primaryRed,
           ),
-          // Admin-specific additional info
+          const SizedBox(height: 8),
+          
+          // Time
+          _buildInfoRow(
+            Icons.access_time_rounded,
+            _formatDateTime(widget.incident.createdAt),
+            Colors.blue,
+          ),
+          
+          // Reporter (Admin View)
           if (widget.isAdminView) ...[
             const SizedBox(height: 8),
             _buildInfoRow(
-              Icons.person_outline,
+              Icons.person_outline_rounded,
               'Reporter: ${_getReporterName()}',
-              Colors.green[400]!,
+              Colors.green,
             ),
           ],
-          // Similar incidents warning (expanded)
-          if (widget.incident.similarIncidents > 0 && !widget.isAdminView) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Colors.orange.withOpacity(0.1),
-                    Colors.red.withOpacity(0.1)
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.orange.withOpacity(0.3)),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.warning_amber_outlined,
-                      size: 18, color: Colors.orange[600]),
-                  const SizedBox(width: 8),
-                  Text(
-                    '${widget.incident.similarIncidents} similar incident(s) reported',
-                    style: TextStyle(
-                      color: Colors.orange[700],
-                      fontWeight: FontWeight.w500,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
+          
+          // Assigned Info (if available)
+          if (widget.incident.assignedTo != null) ...[
+            const SizedBox(height: 8),
+            _buildInfoRow(
+              Icons.business_rounded,
+              'Dept: ${widget.incident.assignedDepartment}',
+              Colors.purple,
             ),
+            if (widget.incident.assignedDriverName != 'Not assigned')
+              _buildInfoRow(
+                Icons.drive_eta_rounded,
+                'Driver: ${widget.incident.assignedDriverName}',
+                Colors.orange,
+              ),
           ],
         ],
       ),
@@ -409,50 +394,86 @@ Widget _buildDefaultImage() {
       curve: Curves.easeInOut,
       child: FadeTransition(
         opacity: _expandAnimation,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Divider(),
+              const Divider(color: borderLight),
               const SizedBox(height: 12),
+              
+              // Patient Status
+              if (widget.incident.patientStatus != null) ...[
+                _buildInfoRow(
+                  Icons.medical_services_rounded,
+                  'Patient: ${widget.incident.patientCondition}',
+                  Colors.teal,
+                ),
+                const SizedBox(height: 8),
+                if (widget.incident.assignedHospital != 'Not assigned')
+                  _buildInfoRow(
+                    Icons.local_hospital_rounded,
+                    'Hospital: ${widget.incident.assignedHospital}',
+                    Colors.teal,
+                  ),
+              ],
+              
+              // Driver Status
               _buildInfoRow(
-                Icons.access_time_filled,
-                'Response Time: ${_calculateResponseTime()}',
-                Colors.purple[400]!,
+                Icons.sync_rounded,
+                'Driver Status: ${widget.incident.driverStatus}',
+                widget.incident.isActive ? primaryRed : textMedium,
               ),
               const SizedBox(height: 8),
+              
+              // Hospital Status
               _buildInfoRow(
-                Icons.priority_high,
-                'Priority Level: ${_getPriority()}',
-                _getPriorityColor(_getPriority()),
+                Icons.local_hospital_rounded,
+                'Hospital Status: ${widget.incident.hospitalStatus}',
+                widget.incident.hospitalStatus == 'admitted' 
+                    ? successGreen 
+                    : textMedium,
               ),
-              if (widget.incident.similarIncidents > 0) ...[
-                const SizedBox(height: 8),
-                _buildInfoRow(
-                  Icons.warning_amber_outlined,
-                  '${widget.incident.similarIncidents} similar incidents reported',
-                  Colors.orange[600]!,
+              
+              // Full Description
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: backgroundGrey,
+                  borderRadius: BorderRadius.circular(12),
                 ),
-              ],
-              if (widget.isPending) ...[
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Full Description:',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                        color: textDark,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      widget.incident.description,
+                      style: TextStyle(
+                        color: textMedium,
+                        fontSize: 12,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              
+              // Coordinates (if available)
+              if (widget.incident.location.coordinates.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                Text(
-                  'Actions Required:',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Colors.grey[700],
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '• Review incident details and verify authenticity\n• Check location accuracy and assess priority level\n• Assign to appropriate emergency department\n• Send immediate alert notifications to responders',
-                  style: TextStyle(
-                    color: Colors.grey[600],
-                    fontSize: 12,
-                    height: 1.4,
-                  ),
+                _buildInfoRow(
+                  Icons.gps_fixed_rounded,
+                  'Lat: ${widget.incident.location.latitude?.toStringAsFixed(4) ?? "N/A"}, Lng: ${widget.incident.location.longitude?.toStringAsFixed(4) ?? "N/A"}',
+                  Colors.grey,
                 ),
               ],
             ],
@@ -464,7 +485,7 @@ Widget _buildDefaultImage() {
 
   Widget _buildActionButtons() {
     return Container(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: Column(
         children: [
           Row(
@@ -472,17 +493,19 @@ Widget _buildDefaultImage() {
               Expanded(
                 child: ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.green,
-                    foregroundColor: Colors.white,
+                    backgroundColor: successGreen,
+                    foregroundColor: white,
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    elevation: 2,
+                    elevation: 0,
                   ),
-                  icon: const Icon(Icons.check_circle_outline, size: 20),
-                  label: const Text('Approve',
-                      style: TextStyle(fontWeight: FontWeight.w600)),
+                  icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
+                  label: const Text(
+                    'Approve',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   onPressed: widget.onApprove,
                 ),
               ),
@@ -490,17 +513,19 @@ Widget _buildDefaultImage() {
               Expanded(
                 child: ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.red,
-                    foregroundColor: Colors.white,
+                    backgroundColor: primaryRed,
+                    foregroundColor: white,
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    elevation: 2,
+                    elevation: 0,
                   ),
-                  icon: const Icon(Icons.cancel_outlined, size: 20),
-                  label: const Text('Reject',
-                      style: TextStyle(fontWeight: FontWeight.w600)),
+                  icon: const Icon(Icons.cancel_outlined, size: 18),
+                  label: const Text(
+                    'Reject',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   onPressed: widget.onReject,
                 ),
               ),
@@ -515,15 +540,18 @@ Widget _buildDefaultImage() {
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
-                side: BorderSide(color: Colors.blue[300]!),
+                side: BorderSide(color: primaryRed.withOpacity(0.5)),
               ),
-              icon: Icon(Icons.assignment_outlined,
-                  size: 20, color: Colors.blue[600]),
+              icon: Icon(
+                Icons.assignment_turned_in_rounded,
+                size: 18,
+                color: primaryRed,
+              ),
               label: Text(
-                'Assign Department',
+                'Assign to Department',
                 style: TextStyle(
                   fontWeight: FontWeight.w600,
-                  color: Colors.blue[600],
+                  color: primaryRed,
                 ),
               ),
               onPressed: widget.onAssignDepartment,
@@ -534,32 +562,32 @@ Widget _buildDefaultImage() {
     );
   }
 
- Widget _buildInfoRow(IconData icon, String text, Color iconColor) {
-  return Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Container(
-        padding: const EdgeInsets.all(4),
-        decoration: BoxDecoration(
-          color: iconColor.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(6),
+  Widget _buildInfoRow(IconData icon, String text, Color iconColor) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: iconColor.withOpacity(0.1),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Icon(icon, size: 14, color: iconColor),
         ),
-        child: Icon(icon, size: 16, color: iconColor),
-      ),
-      const SizedBox(width: 12),
-      Expanded(
-        child: Text(
-          text,
-          style: const TextStyle(
-            fontSize: 14,
-            color: Colors.black87,
-            height: 1.3,
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 13,
+              color: textDark,
+              height: 1.3,
+            ),
           ),
         ),
-      ),
-    ],
-  );
-}
+      ],
+    );
+  }
 
   void _toggleExpanded() {
     setState(() {
@@ -572,68 +600,55 @@ Widget _buildDefaultImage() {
     }
   }
 
-  String _getPriority() {
-    return widget.incidentPriorities?[widget.incident.id] ?? 'Medium';
+  Object _getReporterName() {
+    return  widget.incident.reportedBy ?? 'Anonymous';
+       
   }
 
-  String _getReporterName() {
-    return widget.incidentReporters?[widget.incident.id] ?? 'Anonymous';
-  }
-
-  // FIXED: Corrected _formatDateTime method
-  String _formatDateTime(DateTime dateTime) {
+  String _formatDateTime(DateTime? dateTime) {
+    if (dateTime == null) return 'Unknown time';
+    
     final now = DateTime.now();
     final difference = now.difference(dateTime);
 
     if (difference.inMinutes < 60) {
-      return '${difference.inMinutes} minutes ago';
+      return '${difference.inMinutes} minute${difference.inMinutes == 1 ? '' : 's'} ago';
     } else if (difference.inHours < 24) {
-      return '${difference.inHours} hours ago';
+      return '${difference.inHours} hour${difference.inHours == 1 ? '' : 's'} ago';
     } else {
-      return '${dateTime.day}/${dateTime.month}/${dateTime.year} at ${dateTime.hour}:${dateTime.minute.toString().padLeft(2, '0')}';
-    }
-  }
-
-  String _calculateResponseTime() {
-    final now = DateTime.now();
-    final difference = now.difference(widget.incident.time);
-
-    if (difference.inMinutes < 60) {
-      return '${difference.inMinutes} min';
-    } else if (difference.inHours < 24) {
-      return '${difference.inHours}h ${difference.inMinutes % 60}m';
-    } else {
-      return '${difference.inDays} days';
-    }
-  }
-
-  Color _getStatusColor(String status) {
-    switch (status.toLowerCase()) {
-      case 'approved':
-        return Colors.green;
-      case 'rejected':
-        return Colors.red;
-      case 'pending':
-        return Colors.orange;
-      case 'in progress':
-        return Colors.blue;
-      default:
-        return Colors.grey;
+      return DateFormat('MMM d, yyyy • hh:mm a').format(dateTime);
     }
   }
 
   Color _getPriorityColor(String priority) {
     switch (priority.toLowerCase()) {
+      case 'urgent':
       case 'critical':
-        return Colors.red[700]!;
+        return primaryRed;
       case 'high':
-        return Colors.orange[600]!;
+        return Colors.orange;
       case 'medium':
-        return Colors.yellow[700]!;
+        return Colors.amber;
       case 'low':
-        return Colors.green[600]!;
+        return Colors.green;
       default:
-        return Colors.blue[600]!;
+        return Colors.blue;
+    }
+  }
+
+  IconData _getPriorityIcon(String priority) {
+    switch (priority.toLowerCase()) {
+      case 'urgent':
+      case 'critical':
+        return Icons.warning_rounded;
+      case 'high':
+        return Icons.priority_high_rounded;
+      case 'medium':
+        return Icons.remove_circle_outline_rounded;
+      case 'low':
+        return Icons.arrow_downward_rounded;
+      default:
+        return Icons.info_rounded;
     }
   }
 }

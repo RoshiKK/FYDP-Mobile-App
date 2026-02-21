@@ -286,6 +286,136 @@ static Future<bool> isServerReachable() async {
     return false;
   }
 }
+
+// Add this method to ApiService class
+static Future<Map<String, dynamic>> postMultipart(String endpoint, Map<String, dynamic> fields) async {
+  try {
+    if (kDebugMode) {
+      print('🌐 POST Multipart: $_baseUrl/api$endpoint');
+      print('📤 Fields count: ${fields.length}');
+    }
+
+    var uri = Uri.parse('$_baseUrl/api$endpoint');
+    var request = http.MultipartRequest('POST', uri);
+    
+    // Add headers
+    request.headers.addAll(headers);
+    
+    // Add fields and files
+    fields.forEach((key, value) {
+      if (value is File) {
+        // Handle file upload
+        request.files.add(
+          http.MultipartFile(
+            key,
+            value.readAsBytes().asStream(),
+            value.lengthSync(),
+            filename: value.path.split('/').last,
+          ),
+        );
+        if (kDebugMode) {
+          print('📎 Attaching file: ${value.path} for field: $key');
+        }
+      } else if (value is List<File>) {
+        // Handle multiple files
+        for (var i = 0; i < value.length; i++) {
+          final file = value[i];
+          request.files.add(
+            http.MultipartFile(
+              '$key[$i]', // Format: photos[0], photos[1], etc.
+              file.readAsBytes().asStream(),
+              file.lengthSync(),
+              filename: file.path.split('/').last,
+            ),
+          );
+          if (kDebugMode) {
+            print('📎 Attaching file ${i + 1}: ${file.path} for field: $key[$i]');
+          }
+        }
+      } else {
+        // Handle regular field
+        request.fields[key] = value.toString();
+        if (kDebugMode) {
+          print('📝 Field: $key = $value');
+        }
+      }
+    });
+
+    // Send request
+    final streamedResponse = await request.send().timeout(const Duration(seconds: 30));
+    final response = await http.Response.fromStream(streamedResponse);
+    
+    final responseData = json.decode(response.body);
+
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      if (kDebugMode) {
+        print('✅ Multipart upload successful');
+      }
+      return {
+        'success': true,
+        'data': responseData,
+      };
+    } else if (response.statusCode == 401) {
+      return {
+        'success': false,
+        'error': 'Authentication failed. Please login again.',
+        'statusCode': response.statusCode,
+      };
+    } else {
+      return {
+        'success': false,
+        'error': responseData['message'] ?? 'Upload failed',
+        'statusCode': response.statusCode,
+      };
+    }
+  } on TimeoutException {
+    return {
+      'success': false,
+      'error': 'Upload timeout. Please check your connection.',
+    };
+  } catch (e) {
+    if (kDebugMode) {
+      print('💥 Multipart upload error: $e');
+    }
+    return {
+      'success': false,
+      'error': 'Upload error: $e',
+    };
+  }
+}
+
+// You might also want to add this helper method for better file handling
+static Future<Map<String, dynamic>> uploadImages(
+  String endpoint, 
+  List<File> images, 
+  Map<String, dynamic> data
+) async {
+  try {
+    final fields = <String, dynamic>{};
+    
+    // Add regular fields
+    data.forEach((key, value) {
+      if (value is Map || value is List) {
+        // Convert complex objects to JSON string
+        fields[key] = json.encode(value);
+      } else {
+        fields[key] = value.toString();
+      }
+    });
+    
+    // Add images
+    if (images.isNotEmpty) {
+      fields['photos'] = images;
+    }
+    
+    return await postMultipart(endpoint, fields);
+  } catch (e) {
+    return {
+      'success': false,
+      'error': 'Failed to prepare upload: $e',
+    };
+  }
+}
   static Future<Map<String, dynamic>> delete(String endpoint) async {
     try {
       if (kDebugMode) {

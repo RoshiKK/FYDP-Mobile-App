@@ -175,13 +175,13 @@ Future<void> _loadDrivers() async {
 
   Future<void> _loadRecentActivities() async {
   final response = await IncidentService.getIncidents(limit: 10);
-  if (response['success']) {
+  if (response.success) {
     // Handle both array and data.array formats
     dynamic incidentsData;
-    if (response['data'] is List) {
-      incidentsData = response['data'];
-    } else if (response['data'] is Map && response['data']['data'] is List) {
-      incidentsData = response['data']['data'];
+    if (response is List) {
+      incidentsData = response;
+    } else if (response.data is List) {
+      incidentsData = response.data;
     } else {
       incidentsData = [];
     }

@@ -1,7 +1,5 @@
 import 'dart:async';
-
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:incident_reporting_app/services/incident_service.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:geolocator/geolocator.dart';
@@ -20,72 +18,61 @@ class EnhancedIncidentScreen extends StatefulWidget {
   State<EnhancedIncidentScreen> createState() => _EnhancedIncidentScreenState();
 }
 
-class _EnhancedIncidentScreenState extends State<EnhancedIncidentScreen> 
-    with TickerProviderStateMixin {
-  // Color constants
-  static const Color red700 = Color(0xFFD32F2F);
-  static const Color red900 = Color(0xFFB71C1C);
-  static const Color blue300 = Color(0xFF64B5F6);
-  static const Color blue700 = Color(0xFF1976D2);
-  static const Color blue900 = Color(0xFF0D47A1);
-  static const Color orange700 = Color(0xFFF57C00);
-  static const Color orange900 = Color(0xFFE65100);
-  static const Color purple300 = Color(0xFFBA68C8);
-  static const Color grey700 = Color(0xFF616161);
-  static const Color grey900 = Color(0xFF212121);
-  
+class _EnhancedIncidentScreenState extends State<EnhancedIncidentScreen> {
+  // ─── Theme Constants (Unified Red & White) ────────────────────────────────
+  static const Color primaryRed = Color(0xFFC62828);
+  static const Color primaryRedLight = Color(0xFFFFEBEE);
+  static const Color primaryRedExtraLight = Color(0xFFFFF5F5);
+  static const Color white = Colors.white;
+  static const Color backgroundGrey = Color(0xFFF5F5F5);
+  static const Color textDark = Color(0xFF212121);
+  static const Color textMedium = Color(0xFF757575);
+  static const Color textLight = Color(0xFF9E9E9E);
+  static const Color borderLight = Color(0xFFEEEEEE);
+  static const Color successGreen = Color(0xFF2E7D32);
+
+  // ─── State Variables ──────────────────────────────────────────────────────
   final ImagePicker _picker = ImagePicker();
   List<File> _images = [];
-  String _location = "Getting location...";
-  String _exactAddress = "Fetching address...";
+  String _location = 'Getting location...';
+  String _exactAddress = 'Fetching address...';
   double? _latitude;
   double? _longitude;
   bool _isLoading = false;
-  bool _showOptionalFields = false;
+  bool _isGettingLocation = false;
   LatLng? _currentLocation;
   late MapController _mapController;
-  bool _isGettingLocation = false;
-  
-  // Optional fields
-  final TextEditingController _descriptionController = TextEditingController();
-  String _selectedCategory = "Accident";
-  String _selectedPriority = "High";
-  
-  // Animation controllers
-  late AnimationController _slideController;
-  late AnimationController _pulseController;
+  int _currentStep = 1; // 1: Details, 2: Location & Media, 3: Review
 
-  final List<String> _categories = ["Accident"];
-  final List<String> _priorities = ["Low", "Medium", "High", "Urgent"];
+  final TextEditingController _descriptionController = TextEditingController();
+  String _selectedPriority = 'High';
+  String _selectedCategory = 'Accident';
+  bool _termsAccepted = false;
+
+  final List<String> _categories = [
+    'Medical Emergency',
+    'Fire',
+    'Accident',
+    'Crime',
+    'Other'
+  ];
+  final List<String> _priorities = ['Low', 'Medium', 'High', 'Urgent'];
 
   @override
   void initState() {
     super.initState();
     _mapController = MapController();
-    _slideController = AnimationController(
-      duration: const Duration(milliseconds: 500),
-      vsync: this,
-    );
-    _pulseController = AnimationController(
-      duration: const Duration(seconds: 2),
-      vsync: this,
-    )..repeat(reverse: true);
-    
-    // Get location after a small delay to ensure widgets are built
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _getLocation();
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _getLocation());
   }
 
   @override
   void dispose() {
-    _slideController.dispose();
-    _pulseController.dispose();
     _descriptionController.dispose();
     _mapController.dispose();
     super.dispose();
   }
 
+  // ─── Location Methods ─────────────────────────────────────────────────────
   Future<void> _getLocation() async {
     if (_isGettingLocation) return;
     
@@ -96,126 +83,87 @@ class _EnhancedIncidentScreenState extends State<EnhancedIncidentScreen>
     });
 
     try {
-      // First check location services
-      bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) {
-        setState(() {
-          _location = 'Location services disabled';
-          _exactAddress = 'Enable location services in settings';
-          _isGettingLocation = false;
-        });
+      bool enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) {
+        _setLocationError('Location services disabled', 'Enable in settings');
         return;
       }
 
-      // Check and request permissions
-      LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-        if (permission == LocationPermission.denied) {
-          setState(() {
-            _location = 'Location permission denied';
-            _exactAddress = 'Please grant location permission';
-            _isGettingLocation = false;
-          });
+      LocationPermission perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+        if (perm == LocationPermission.denied) {
+          _setLocationError('Permission denied', 'Grant location permission');
           return;
         }
       }
 
-      if (permission == LocationPermission.deniedForever) {
-        setState(() {
-          _location = 'Location permission permanently denied';
-          _exactAddress = 'Enable in app settings';
-          _isGettingLocation = false;
-        });
+      if (perm == LocationPermission.deniedForever) {
+        _setLocationError('Permission permanently denied', 'Enable in app settings');
         return;
       }
 
-      // Get current position with timeout
-      Position position = await Geolocator.getCurrentPosition(
+      final pos = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.high,
       ).timeout(const Duration(seconds: 30));
 
-      // Get address from coordinates
       List<Placemark> placemarks = [];
       try {
         placemarks = await placemarkFromCoordinates(
-          position.latitude,
-          position.longitude,
+          pos.latitude, 
+          pos.longitude
         ).timeout(const Duration(seconds: 10));
-      } catch (e) {
-        print('Error getting placemarks: $e');
-      }
+      } catch (_) {}
 
-      String exactAddress = 'Lat: ${position.latitude.toStringAsFixed(6)}, Lng: ${position.longitude.toStringAsFixed(6)}';
-      if (placemarks.isNotEmpty) {
-        exactAddress = _formatAddress(placemarks.first);
-      }
-
+      String addr = _formatAddress(placemarks.isNotEmpty ? placemarks.first : null);
+      
       setState(() {
-        _latitude = position.latitude;
-        _longitude = position.longitude;
-        _currentLocation = LatLng(position.latitude, position.longitude);
-        _location = '${position.latitude.toStringAsFixed(6)}, ${position.longitude.toStringAsFixed(6)}';
-        _exactAddress = exactAddress;
+        _latitude = pos.latitude;
+        _longitude = pos.longitude;
+        _currentLocation = LatLng(pos.latitude, pos.longitude);
+        _location = '${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)}';
+        _exactAddress = addr;
         _isGettingLocation = false;
       });
 
-      // Center map on current location after a small delay
-      Future.delayed(const Duration(milliseconds: 300), () {
-        if (_currentLocation != null && mounted) {
-          _mapController.move(_currentLocation!, 16.0);
-        }
-      });
-
+      if (_currentLocation != null && mounted) {
+        _mapController.move(_currentLocation!, 16.0);
+      }
     } on TimeoutException {
-      setState(() {
-        _location = 'Location timeout';
-        _exactAddress = 'Please try refreshing';
-        _isGettingLocation = false;
-      });
+      _setLocationError('Location timeout', 'Tap refresh to try again');
     } catch (e) {
-      print('Location error: $e');
+      _setLocationError('Error getting location', 'Tap refresh to try again');
+    }
+  }
+
+  void _setLocationError(String loc, String addr) {
+    if (mounted) {
       setState(() {
-        _location = 'Error getting location';
-        _exactAddress = 'Tap refresh to try again';
+        _location = loc;
+        _exactAddress = addr;
         _isGettingLocation = false;
       });
     }
   }
 
-  String _formatAddress(Placemark placemark) {
-    List<String> parts = [];
-    
-    // Add street information
-    if (placemark.street != null && placemark.street!.isNotEmpty) {
-      parts.add(placemark.street!);
+  String _formatAddress(Placemark? p) {
+    if (p == null) {
+      return _latitude != null && _longitude != null
+          ? 'Lat: ${_latitude!.toStringAsFixed(6)}, Lng: ${_longitude!.toStringAsFixed(6)}'
+          : 'Location unavailable';
     }
     
-    // Add locality/subLocality
-    if (placemark.subLocality != null && placemark.subLocality!.isNotEmpty) {
-      parts.add(placemark.subLocality!);
-    } else if (placemark.locality != null && placemark.locality!.isNotEmpty) {
-      parts.add(placemark.locality!);
-    }
-    
-    // Add administrative area
-    if (placemark.administrativeArea != null && placemark.administrativeArea!.isNotEmpty) {
-      parts.add(placemark.administrativeArea!);
-    }
-    
-    // Add country
-    if (placemark.country != null && placemark.country!.isNotEmpty) {
-      parts.add(placemark.country!);
-    }
-    
-    // If no address parts were found, use coordinates
-    if (parts.isEmpty) {
-      return 'Lat: ${_latitude?.toStringAsFixed(6) ?? '?'}, Lng: ${_longitude?.toStringAsFixed(6) ?? '?'}';
-    }
-    
-    return parts.join(', ');
+    final parts = [
+      if (p.street?.isNotEmpty == true) p.street!,
+      if (p.subLocality?.isNotEmpty == true) p.subLocality!,
+      if (p.locality?.isNotEmpty == true) p.locality!,
+      if (p.administrativeArea?.isNotEmpty == true) p.administrativeArea!,
+      if (p.country?.isNotEmpty == true) p.country!,
+    ];
+    return parts.isNotEmpty ? parts.join(', ') : 'Address unavailable';
   }
 
+  // ─── Photo Methods ────────────────────────────────────────────────────────
   Future<void> _takePhoto() async {
     try {
       final XFile? photo = await _picker.pickImage(
@@ -224,14 +172,11 @@ class _EnhancedIncidentScreenState extends State<EnhancedIncidentScreen>
         maxHeight: 1024,
         imageQuality: 85,
       );
-
       if (photo != null) {
-        setState(() {
-          _images.add(File(photo.path));
-        });
+        setState(() => _images.add(File(photo.path)));
       }
     } catch (e) {
-      _showErrorSnackBar('Camera error: $e');
+      _showSnackBar('Camera error: $e');
     }
   }
 
@@ -242,64 +187,82 @@ class _EnhancedIncidentScreenState extends State<EnhancedIncidentScreen>
         maxHeight: 1024,
         imageQuality: 85,
       );
-
       if (photos.isNotEmpty) {
-        setState(() {
-          _images.addAll(photos.map((file) => File(file.path)));
-        });
+        setState(() => _images.addAll(photos.map((f) => File(f.path))));
       }
     } catch (e) {
-      _showErrorSnackBar('Gallery error: $e');
+      _showSnackBar('Gallery error: $e');
     }
   }
 
   void _removeImage(int index) {
-    setState(() {
-      _images.removeAt(index);
-    });
+    setState(() => _images.removeAt(index));
   }
 
-  void _toggleOptionalFields() {
-    setState(() {
-      _showOptionalFields = !_showOptionalFields;
-    });
-    if (_showOptionalFields) {
-      _slideController.forward();
-    } else {
-      _slideController.reverse();
-    }
-  }
-
+  // ─── Map Methods ──────────────────────────────────────────────────────────
   Future<void> _openInMaps() async {
-    if (_latitude == null || _longitude == null) return;
-    
+    if (_latitude == null) return;
     final url = 'https://www.google.com/maps/search/?api=1&query=$_latitude,$_longitude';
-    
     if (await canLaunchUrl(Uri.parse(url))) {
       await launchUrl(Uri.parse(url));
     } else {
-      _showErrorSnackBar('Could not open maps');
+      _showSnackBar('Could not open maps');
     }
   }
 
-  Future<void> _submitReport() async {
-    if (_images.isEmpty) {
-      _showErrorSnackBar('Please capture at least one photo');
-      return;
-    }
+  // ─── Navigation Methods ───────────────────────────────────────────────────
+  void _nextStep() {
+    if (_currentStep == 1 && !_validateStep1()) return;
+    if (_currentStep == 2 && !_validateStep2()) return;
+    
+    setState(() {
+      if (_currentStep < 3) {
+        _currentStep++;
+      }
+    });
+  }
 
+  void _previousStep() {
+    setState(() {
+      if (_currentStep > 1) {
+        _currentStep--;
+      }
+    });
+  }
+
+  bool _validateStep1() {
+  if (_selectedCategory.isEmpty) {
+    _showSnackBar('Please select a category');
+    return false;
+  }
+  // Description is now optional - removed validation
+  return true;
+}
+
+  bool _validateStep2() {
+    if (_images.isEmpty) {
+      _showSnackBar('Please capture at least one photo');
+      return false;
+    }
     if (_latitude == null || _longitude == null) {
-      _showErrorSnackBar('Please wait for location to be fetched');
+      _showSnackBar('Please wait for location to be fetched');
+      return false;
+    }
+    return true;
+  }
+
+  // ─── Submit Method ────────────────────────────────────────────────────────
+  Future<void> _submitReport() async {
+    if (!_termsAccepted) {
+      _showSnackBar('Please accept the terms and conditions');
       return;
     }
 
     setState(() => _isLoading = true);
 
     try {
-      final incidentData = {
-        'description': _descriptionController.text.isNotEmpty 
-            ? _descriptionController.text 
-            : 'Incident reported with photo evidence',
+      final data = {
+        'description': _descriptionController.text,
         'category': _selectedCategory,
         'priority': _selectedPriority.toLowerCase(),
         'location': {
@@ -309,30 +272,28 @@ class _EnhancedIncidentScreenState extends State<EnhancedIncidentScreen>
         },
       };
 
-      final result = await IncidentService.createIncidentWithPhotos(
-        incidentData,
-        _images,
-      );
-
+      final result = await IncidentService.createIncidentWithPhotos(data, _images);
+      
       setState(() => _isLoading = false);
 
       if (result['success']) {
         _showSuccessDialog();
       } else {
-        _showErrorSnackBar('Failed to submit: ${result['error']}');
+        _showSnackBar('Failed: ${result['error']}');
       }
     } catch (e) {
       setState(() => _isLoading = false);
-      _showErrorSnackBar('Error: $e');
+      _showSnackBar('Error: $e');
     }
   }
 
-  void _showErrorSnackBar(String message) {
+  void _showSnackBar(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        backgroundColor: Colors.red,
+        backgroundColor: primaryRed,
         behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
     );
   }
@@ -341,44 +302,75 @@ class _EnhancedIncidentScreenState extends State<EnhancedIncidentScreen>
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
+      builder: (_) => AlertDialog(
+        backgroundColor: white,
+        surfaceTintColor: white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        backgroundColor: Colors.black87,
-        title: Row(
-          children: [
-            Icon(Icons.check_circle, color: Colors.green, size: 24),
-            const SizedBox(width: 8),
-            Text(
-              'Report Submitted!',
-              style: TextStyle(
-                color: Colors.green,
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
+        contentPadding: const EdgeInsets.all(24),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.check_circle, size: 60, color: Colors.green),
-            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: successGreen.withOpacity(0.1),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.check_circle_rounded,
+                color: successGreen,
+                size: 48,
+              ),
+            ),
+            const SizedBox(height: 20),
+            const Text(
+              'Report Submitted Successfully!',
+              style: TextStyle(
+                color: textDark,
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 12),
             Text(
-              'Your incident report has been successfully submitted and is under review.',
+              'Your incident report has been submitted and is under review. You can track its progress on the dashboard.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white70),
+              style: TextStyle(
+                color: textMedium,
+                fontSize: 14,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () {
+                      Navigator.pop(context);
+                      _resetForm();
+                      NavigationService.navigateWithReplacement(
+                        RouteNames.citizenDashboard,
+                      );
+                    },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: primaryRed,
+                      side: const BorderSide(color: primaryRed),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: const Text(
+                      'Go to Dashboard',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              _resetForm();
-            },
-            child: Text('OK', style: TextStyle(color: Colors.green)),
-          ),
-        ],
       ),
     );
   }
@@ -387,234 +379,631 @@ class _EnhancedIncidentScreenState extends State<EnhancedIncidentScreen>
     setState(() {
       _images.clear();
       _descriptionController.clear();
-      _selectedCategory = "Accident";
-      _selectedPriority = "High";
-      _showOptionalFields = false;
+      _selectedCategory = 'Accident';
+      _selectedPriority = 'High';
+      _termsAccepted = false;
+      _currentStep = 1;
       _isLoading = false;
     });
-    
     _getLocation();
   }
 
-  Widget _buildGlassContainer({required Widget child, Color borderColor = Colors.white30}) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.3),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: borderColor.withOpacity(0.5)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.2),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
+  void _showCancelDialog() {
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: white,
+        surfaceTintColor: white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text(
+          'Cancel Report?',
+          style: TextStyle(color: textDark, fontWeight: FontWeight.bold),
+        ),
+        content: const Text(
+          'All entered information will be lost. Are you sure?',
+          style: TextStyle(color: textMedium),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text(
+              'Continue Editing',
+              style: TextStyle(color: textMedium),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(context);
+              Navigator.pop(context);
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryRed,
+              foregroundColor: white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: const Text('Yes, Cancel'),
           ),
         ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(20),
-        child: BackdropFilter(
-          filter: const ColorFilter.mode(Colors.transparent, BlendMode.srcOver),
-          child: child,
-        ),
       ),
     );
   }
 
+  // ─── BUILD ─────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
-      body: SafeArea(
-        child: NestedScrollView(
-          headerSliverBuilder: (context, innerBoxIsScrolled) {
-            return [
-              SliverAppBar(
-                expandedHeight: 200,
-                flexibleSpace: FlexibleSpaceBar(
-                  background: Container(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          Colors.red.shade900, 
-                          Colors.black
-                        ],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
+      backgroundColor: backgroundGrey,
+      appBar: _buildAppBar(),
+      body: Column(
+        children: [
+          _buildProgressIndicator(),
+          Expanded(
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  if (_currentStep == 1) _buildStep1Details(),
+                  if (_currentStep == 2) _buildStep2LocationMedia(),
+                  if (_currentStep == 3) _buildStep3Review(),
+                  const SizedBox(height: 20),
+                  _buildNavigationButtons(),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── App Bar ───────────────────────────────────────────────────────────────
+  PreferredSizeWidget _buildAppBar() {
+    return AppBar(
+      backgroundColor: primaryRed,
+      foregroundColor: white,
+      elevation: 0,
+      leading: IconButton(
+        icon: const Icon(Icons.arrow_back_rounded),
+        onPressed: _showCancelDialog,
+      ),
+      title: const Text(
+        'Report Incident',
+        style: TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      centerTitle: true,
+    );
+  }
+
+  // ─── Progress Indicator ────────────────────────────────────────────────────
+  Widget _buildProgressIndicator() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      color: white,
+      child: Row(
+        children: [
+          _buildStepIndicator(1, 'Details'),
+          Expanded(child: _buildProgressLine(1)),
+          _buildStepIndicator(2, 'Location'),
+          Expanded(child: _buildProgressLine(2)),
+          _buildStepIndicator(3, 'Review'),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStepIndicator(int step, String label) {
+    final isCompleted = _currentStep > step;
+    final isCurrent = _currentStep == step;
+    
+    return Column(
+      children: [
+        Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            color: isCompleted || isCurrent ? primaryRed : backgroundGrey,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: isCompleted || isCurrent ? primaryRed : borderLight,
+              width: 2,
+            ),
+          ),
+          child: Center(
+            child: isCompleted
+                ? const Icon(Icons.check_rounded, color: white, size: 16)
+                : Text(
+                    step.toString(),
+                    style: TextStyle(
+                      color: isCurrent ? white : textLight,
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          label,
+          style: TextStyle(
+            color: isCurrent ? primaryRed : textLight,
+            fontSize: 10,
+            fontWeight: isCurrent ? FontWeight.w600 : FontWeight.normal,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildProgressLine(int step) {
+    final isActive = _currentStep > step;
+    return Container(
+      height: 2,
+      margin: const EdgeInsets.symmetric(horizontal: 4),
+      decoration: BoxDecoration(
+        color: isActive ? primaryRed : borderLight,
+        borderRadius: BorderRadius.circular(2),
+      ),
+    );
+  }
+
+  // ─── Step 1: Incident Details ─────────────────────────────────────────────
+  Widget _buildStep1Details() {
+    return Column(
+      children: [
+        _buildSectionCard(
+          title: 'Incident Category',
+          icon: Icons.category_rounded,
+          child: Column(
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: _categories.map((category) {
+                  final isSelected = _selectedCategory == category;
+                  return GestureDetector(
+                    onTap: () => setState(() => _selectedCategory = category),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isSelected ? primaryRed : white,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: isSelected ? primaryRed : borderLight,
+                          width: 1.5,
+                        ),
+                      ),
+                      child: Text(
+                        category,
+                        style: TextStyle(
+                          color: isSelected ? white : textDark,
+                          fontSize: 13,
+                          fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                        ),
                       ),
                     ),
-                    child: Stack(
-                      children: [
-                        Positioned.fill(
-                          child: Opacity(
-                            opacity: 0.1,
-                            child: Image.asset(
-                              'assets/images/pattern.png',
-                              fit: BoxFit.cover,
-                              color: Colors.red,
-                              colorBlendMode: BlendMode.srcIn,
-                            ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _buildSectionCard(
+          title: 'Priority Level',
+          icon: Icons.priority_high_rounded,
+          child: Column(
+            children: [
+              Row(
+                children: _priorities.map((priority) {
+                  final isSelected = _selectedPriority == priority;
+                  return Expanded(
+                    child: GestureDetector(
+                      onTap: () => setState(() => _selectedPriority = priority),
+                      child: Container(
+                        margin: const EdgeInsets.only(right: 8),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        decoration: BoxDecoration(
+                          color: isSelected ? primaryRed : white,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isSelected ? primaryRed : borderLight,
+                            width: 1.5,
                           ),
                         ),
-                        Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.warning_amber, size: 50, color: Colors.white),
-                              const SizedBox(height: 16),
-                              Text(
-                                'REPORT INCIDENT',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 28,
-                                  fontWeight: FontWeight.bold,
-                                  letterSpacing: 2,
-                                ),
+                        child: Column(
+                          children: [
+                            Icon(
+                              priority == 'Urgent'
+                                  ? Icons.warning_rounded
+                                  : Icons.circle_rounded,
+                              color: isSelected ? white : 
+                                     priority == 'Urgent' ? primaryRed : textLight,
+                              size: 16,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              priority,
+                              style: TextStyle(
+                                color: isSelected ? white : textDark,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
                               ),
-                            ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+_buildSectionCard(
+  title: 'Description (Optional)',
+  icon: Icons.description_rounded,
+  child: Column(
+    children: [
+      TextField(
+        controller: _descriptionController,
+        maxLines: 5,
+        maxLength: 500, // Optional character limit
+        style: const TextStyle(fontSize: 14),
+        decoration: InputDecoration(
+          hintText: 'Describe what happened (optional)',
+          hintStyle: TextStyle(color: textLight, fontSize: 14),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide.none,
+          ),
+          filled: true,
+          fillColor: backgroundGrey,
+          contentPadding: const EdgeInsets.all(16),
+          counterStyle: TextStyle(color: textLight, fontSize: 10),
+        ),
+      ),
+    ],
+  ),
+),
+      ],
+    );
+  }
+
+  // ─── Step 2: Location & Media ─────────────────────────────────────────────
+  Widget _buildStep2LocationMedia() {
+    return Column(
+      children: [
+        _buildSectionCard(
+          title: 'Photo Evidence',
+          icon: Icons.camera_alt_rounded,
+          child: Column(
+            children: [
+              if (_images.isEmpty) ...[
+                Container(
+                  height: 120,
+                  decoration: BoxDecoration(
+                    color: backgroundGrey,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: borderLight, style: BorderStyle.solid),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.add_photo_alternate_rounded, size: 40, color: textLight),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Tap to add photos',
+                        style: TextStyle(color: textLight, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else ...[
+                SizedBox(
+                  height: 100,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _images.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (_, index) => Stack(
+                      children: [
+                        Container(
+                          width: 100,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(10),
+                            image: DecorationImage(
+                              image: FileImage(_images[index]),
+                              fit: BoxFit.cover,
+                            ),
+                            border: Border.all(color: borderLight),
+                          ),
+                        ),
+                        Positioned(
+                          top: 4,
+                          right: 4,
+                          child: GestureDetector(
+                            onTap: () => _removeImage(index),
+                            child: Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: const BoxDecoration(
+                                color: primaryRed,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.close_rounded,
+                                color: white,
+                                size: 12,
+                              ),
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
                 ),
-                pinned: true,
-                backgroundColor: Colors.transparent,
-                leading: IconButton(
-                  icon: const Icon(Icons.arrow_back, color: Colors.white),
-                  onPressed: () {
-                    NavigationService.navigateWithReplacement(RouteNames.roleSelection);
-                  },
-                ),
-              ),
-            ];
-          },
-          body: SingleChildScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(16.0),
-            child: Column(
-              children: [
-                _buildPhotoSection(),
-                const SizedBox(height: 16),
-                _buildLocationSection(),
-                const SizedBox(height: 16),
-                _buildMapSection(),
-                const SizedBox(height: 12),
-                _buildMapControls(),
-                const SizedBox(height: 16),
-                _buildOptionalFieldsToggle(),
-                const SizedBox(height: 12),
-                if (_showOptionalFields) _buildOptionalFields(),
-                const SizedBox(height: 24),
-                _buildSubmitButton(),
-                const SizedBox(height: 30), // Extra bottom padding
               ],
-            ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildActionButton(
+                      icon: Icons.camera_alt_rounded,
+                      label: 'Camera',
+                      onTap: _takePhoto,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _buildActionButton(
+                      icon: Icons.photo_library_rounded,
+                      label: 'Gallery',
+                      onTap: _pickFromGallery,
+                      outlined: true,
+                    ),
+                  ),
+                ],
+              ),
+              if (_images.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '${_images.length}/5 photos added',
+                  style: TextStyle(color: textLight, fontSize: 11),
+                ),
+              ],
+            ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildPhotoSection() {
-    return _buildGlassContainer(
-      borderColor: Colors.red,
-      child: Container(
-        height: 180,
-        width: double.infinity,
-        padding: const EdgeInsets.all(16),
-        child: _images.isEmpty
-            ? _buildEmptyPhotoState()
-            : _buildPhotoGrid(),
-      ),
-    );
-  }
-
-  Widget _buildEmptyPhotoState() {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Icon(Icons.camera_alt, size: 40, color: Colors.white54),
-        const SizedBox(height: 12),
-        Text(
-          'Add Photos for Evidence',
-          style: TextStyle(color: Colors.white70, fontSize: 14),
-        ),
-        const SizedBox(height: 12),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _buildPhotoActionButton(
-              Icons.camera_alt,
-              'Camera',
-              _takePhoto,
-            ),
-            const SizedBox(width: 12),
-            _buildPhotoActionButton(
-              Icons.photo_library,
-              'Gallery',
-              _pickFromGallery,
-            ),
-          ],
+        const SizedBox(height: 16),
+        _buildSectionCard(
+          title: 'Location',
+          icon: Icons.location_on_rounded,
+          child: Column(
+            children: [
+              Container(
+                height: 180,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: borderLight),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: _currentLocation == null
+                      ? Container(
+                          color: backgroundGrey,
+                          child: Center(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const CircularProgressIndicator(
+                                  color: primaryRed,
+                                  strokeWidth: 2,
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Loading map...',
+                                  style: TextStyle(color: textLight, fontSize: 12),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : FlutterMap(
+                          mapController: _mapController,
+                          options: MapOptions(
+                            center: _currentLocation!,
+                            zoom: 16.0,
+                          ),
+                          children: [
+                            TileLayer(
+                              urlTemplate: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                              subdomains: const ['a', 'b', 'c'],
+                            ),
+                            MarkerLayer(
+                              markers: [
+                                Marker(
+                                  point: _currentLocation!,
+                                  width: 40,
+                                  height: 40,
+                                  child: const Icon(
+                                    Icons.location_pin,
+                                    color: primaryRed,
+                                    size: 40,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: backgroundGrey,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.my_location_rounded, color: primaryRed, size: 16),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _exactAddress,
+                            style: const TextStyle(
+                              color: textDark,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _location,
+                            style: TextStyle(
+                              color: textLight,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        Icons.refresh_rounded,
+                        color: _isGettingLocation ? textLight : primaryRed,
+                        size: 20,
+                      ),
+                      onPressed: _isGettingLocation ? null : _getLocation,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildActionButton(
+                      icon: Icons.map_rounded,
+                      label: 'Open in Maps',
+                      onTap: _openInMaps,
+                      outlined: true,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
     );
   }
 
-  Widget _buildPhotoGrid() {
+  // ─── Step 3: Review & Submit ──────────────────────────────────────────────
+  Widget _buildStep3Review() {
     return Column(
       children: [
-        Expanded(
-          child: GridView.builder(
-            physics: const NeverScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(8),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              crossAxisSpacing: 6,
-              mainAxisSpacing: 6,
-            ),
-            itemCount: _images.length,
-            itemBuilder: (context, index) {
-              return Stack(
+        _buildSectionCard(
+          title: 'Review Information',
+          icon: Icons.receipt_rounded,
+          child: Column(
+            children: [
+              _buildReviewItem(
+                'Category',
+                _selectedCategory,
+                Icons.category_rounded,
+              ),
+              const Divider(height: 16, color: borderLight),
+              _buildReviewItem(
+                'Priority',
+                _selectedPriority,
+                Icons.priority_high_rounded,
+              ),
+              const Divider(height: 16, color: borderLight),
+              _buildReviewItem(
+                'Description',
+                _descriptionController.text.length > 30
+                    ? '${_descriptionController.text.substring(0, 30)}...'
+                    : _descriptionController.text,
+                Icons.description_rounded,
+              ),
+              const Divider(height: 16, color: borderLight),
+              _buildReviewItem(
+                'Photos',
+                '${_images.length} photo(s)',
+                Icons.camera_alt_rounded,
+              ),
+              const Divider(height: 16, color: borderLight),
+              _buildReviewItem(
+                'Location',
+                _exactAddress.length > 40
+                    ? '${_exactAddress.substring(0, 40)}...'
+                    : _exactAddress,
+                Icons.location_on_rounded,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _buildSectionCard(
+          title: 'Terms & Conditions',
+          icon: Icons.description_rounded,
+          child: Column(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: backgroundGrey,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Text(
+                  'I confirm that the information provided is accurate to the best of my knowledge. I understand that providing false information may have legal consequences.',
+                  style: TextStyle(color: textMedium, fontSize: 12, height: 1.5),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
                 children: [
-                  Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      image: DecorationImage(
-                        image: FileImage(_images[index]),
-                        fit: BoxFit.cover,
-                      ),
+                  Checkbox(
+                    value: _termsAccepted,
+                    onChanged: (value) {
+                      setState(() => _termsAccepted = value ?? false);
+                    },
+                    activeColor: primaryRed,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(4),
                     ),
                   ),
-                  Positioned(
-                    top: 4,
-                    right: 4,
+                  Expanded(
                     child: GestureDetector(
-                      onTap: () => _removeImage(index),
-                      child: Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: Colors.black54,
-                          shape: BoxShape.circle,
+                      onTap: () {
+                        setState(() => _termsAccepted = !_termsAccepted);
+                      },
+                      child: const Text(
+                        'I accept the terms and conditions',
+                        style: TextStyle(
+                          color: textDark,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
                         ),
-                        child: Icon(Icons.close, size: 14, color: Colors.white),
                       ),
                     ),
                   ),
                 ],
-              );
-            },
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.all(8.0),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _buildPhotoActionButton(
-                Icons.add_a_photo,
-                'Add More',
-                _takePhoto,
-                isSmall: true,
               ),
             ],
           ),
@@ -623,33 +1012,91 @@ class _EnhancedIncidentScreenState extends State<EnhancedIncidentScreen>
     );
   }
 
-  Widget _buildPhotoActionButton(IconData icon, String label, VoidCallback onTap, {bool isSmall = false}) {
+  // ─── Section Card Widget ───────────────────────────────────────────────────
+  Widget _buildSectionCard({
+    required String title,
+    required IconData icon,
+    required Widget child,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.03),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: primaryRedLight,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(icon, color: primaryRed, size: 16),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                title,
+                style: const TextStyle(
+                  color: textDark,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          child,
+        ],
+      ),
+    );
+  }
+
+  // ─── Action Button ────────────────────────────────────────────────────────
+  Widget _buildActionButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool outlined = false,
+  }) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: EdgeInsets.symmetric(
-          horizontal: isSmall ? 12 : 16,
-          vertical: isSmall ? 6 : 8,
-        ),
+        padding: const EdgeInsets.symmetric(vertical: 12),
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: [
-              red700,
-              red900,
-            ],
+          color: outlined ? white : primaryRed,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: outlined ? primaryRed : Colors.transparent,
+            width: 1.5,
           ),
-          borderRadius: BorderRadius.circular(18),
         ),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: isSmall ? 14 : 18, color: Colors.white),
+            Icon(
+              icon,
+              color: outlined ? primaryRed : white,
+              size: 16,
+            ),
             const SizedBox(width: 6),
             Text(
               label,
               style: TextStyle(
-                color: Colors.white,
-                fontSize: isSmall ? 11 : 13,
+                color: outlined ? primaryRed : white,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ],
@@ -658,146 +1105,39 @@ class _EnhancedIncidentScreenState extends State<EnhancedIncidentScreen>
     );
   }
 
-  Widget _buildLocationSection() {
-    return _buildGlassContainer(
-      borderColor: Colors.blue,
-      child: Padding(
-        padding: const EdgeInsets.all(14.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.location_on, size: 20, color: blue300),
-                const SizedBox(width: 8),
-                Text(
-                  'Location Details',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            _buildLocationInfo(
-              'Exact Address',
-              _exactAddress,
-              Icons.place,
-            ),
-            const SizedBox(height: 10),
-            _buildLocationInfo(
-              'Coordinates',
-              _location,
-              Icons.gps_fixed,
-            ),
-            const SizedBox(height: 14),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                _buildLocationActionButton(
-                  Icons.refresh,
-                  'Refresh',
-                  _getLocation,
-                  Colors.blue,
-                ),
-                _buildLocationActionButton(
-                  Icons.map_outlined,
-                  'Open Maps',
-                  _openInMaps,
-                  Colors.orange,
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLocationActionButton(IconData icon, String label, VoidCallback onTap, Color color) {
-    Color colorDark;
-    Color colorDarker;
-    
-    if (color == Colors.blue) {
-      colorDark = blue700;
-      colorDarker = blue900;
-    } else if (color == Colors.orange) {
-      colorDark = orange700;
-      colorDarker = orange900;
-    } else {
-      colorDark = color;
-      colorDarker = color;
-    }
-    
-    return GestureDetector(
-      onTap: _isGettingLocation ? null : onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: _isGettingLocation 
-                ? [Colors.grey, Colors.grey.shade700]
-                : [colorDark, colorDarker],
-          ),
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_isGettingLocation && color == Colors.blue)
-              SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Colors.white,
-                ),
-              )
-            else
-              Icon(icon, size: 14, color: Colors.white),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                color: Colors.white, 
-                fontSize: 11,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLocationInfo(String title, String value, IconData icon) {
+  // ─── Review Item ──────────────────────────────────────────────────────────
+  Widget _buildReviewItem(String label, String value, IconData icon) {
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, size: 14, color: blue300),
+        Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: primaryRedLight,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Icon(icon, color: primaryRed, size: 12),
+        ),
         const SizedBox(width: 10),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                title,
+                label,
                 style: TextStyle(
-                  color: Colors.white70,
-                  fontSize: 11,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                value,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
+                  color: textLight,
+                  fontSize: 10,
                   fontWeight: FontWeight.w500,
                 ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                value,
+                style: const TextStyle(
+                  color: textDark,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ],
           ),
@@ -806,416 +1146,74 @@ class _EnhancedIncidentScreenState extends State<EnhancedIncidentScreen>
     );
   }
 
-  Widget _buildMapSection() {
-    return _buildGlassContainer(
-      borderColor: Colors.green,
-      child: Container(
-        constraints: BoxConstraints(
-          maxHeight: 200, // Reduced to prevent overflow
-        ),
-        width: double.infinity,
-        child: Stack(
-          children: [
-            // Map Background
-            Positioned.fill(
-              child: _currentLocation == null
-                  ? Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          CircularProgressIndicator(color: Colors.green),
-                          const SizedBox(height: 12),
-                          Text(
-                            'Loading map...',
-                            style: TextStyle(color: Colors.white70, fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    )
-                  : FlutterMap(
-                      mapController: _mapController,
-                      options: MapOptions(
-                        center: _currentLocation!,
-                        zoom: 16.0,
-                        interactiveFlags: InteractiveFlag.all,
-                        maxZoom: 19.0,
-                        minZoom: 3.0,
-                      ),
-                      children: [
-                        TileLayer(
-                          urlTemplate: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-                          subdomains: const ['a', 'b', 'c'],
-                          userAgentPackageName: 'com.incident.reporting.app',
-                          maxZoom: 19,
-                          backgroundColor: Colors.black,
-                        ),
-                        MarkerLayer(
-                          markers: [
-                            Marker(
-                              point: _currentLocation!,
-                              width: 60,
-                              height: 60,
-                              child: Container(
-                                child: Column(
-                                  children: [
-                                    Icon(
-                                      Icons.location_pin,
-                                      color: Colors.red,
-                                      size: 35,
-                                    ),
-                                    Container(
-                                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                                      decoration: BoxDecoration(
-                                        color: Colors.white,
-                                        borderRadius: BorderRadius.circular(8),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: Colors.black.withOpacity(0.2),
-                                            blurRadius: 4,
-                                            offset: Offset(0, 2),
-                                          ),
-                                        ],
-                                      ),
-                                      child: Text(
-                                        'Incident',
-                                        style: TextStyle(
-                                          fontSize: 9,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.black,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-            ),
-            // Map overlay for loading indicator
-            if (_currentLocation == null)
-              Positioned.fill(
-                child: Container(
-                  color: Colors.black.withOpacity(0.5),
-                  child: Center(
-                    child: CircularProgressIndicator(
-                      valueColor: AlwaysStoppedAnimation<Color>(Colors.green),
-                      strokeWidth: 2.5,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMapControls() {
-    return Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      alignment: WrapAlignment.center,
+  // ─── Navigation Buttons ───────────────────────────────────────────────────
+  Widget _buildNavigationButtons() {
+    return Row(
       children: [
-        _buildMapControlButton(
-          Icons.zoom_in,
-          'Zoom In',
-          () => _mapController.move(_mapController.center, _mapController.zoom + 1),
-          Colors.green,
-        ),
-        _buildMapControlButton(
-          Icons.zoom_out,
-          'Zoom Out',
-          () => _mapController.move(_mapController.center, _mapController.zoom - 1),
-          Colors.green,
-        ),
-        _buildMapControlButton(
-          Icons.my_location,
-          'My Location',
-          () {
-            if (_currentLocation != null) {
-              _mapController.move(_currentLocation!, 16.0);
-            }
-          },
-          Colors.blue,
-        ),
-        _buildMapControlButton(
-          Icons.fullscreen,
-          'Full View',
-          () => _openInMaps(),
-          Colors.orange,
+        if (_currentStep > 1)
+          Expanded(
+            child: OutlinedButton(
+              onPressed: _previousStep,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: primaryRed,
+                side: const BorderSide(color: primaryRed),
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              child: const Text(
+                'Back',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
+        if (_currentStep > 1) const SizedBox(width: 12),
+        Expanded(
+          child: _currentStep < 3
+              ? ElevatedButton(
+                  onPressed: _nextStep,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: primaryRed,
+                    foregroundColor: white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: const Text(
+                    'Next',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                )
+              : ElevatedButton(
+                  onPressed: _isLoading ? null : _submitReport,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: primaryRed,
+                    foregroundColor: white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: _isLoading
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            color: white,
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : const Text(
+                          'Submit Report',
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                ),
         ),
       ],
-    );
-  }
-
-  Widget _buildMapControlButton(IconData icon, String label, VoidCallback onPressed, Color color) {
-    return GestureDetector(
-      onTap: onPressed,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: color.withOpacity(0.2),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: color.withOpacity(0.4)),
-          boxShadow: [
-            BoxShadow(
-              color: color.withOpacity(0.2),
-              blurRadius: 4,
-              offset: Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 16, color: color),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: 8,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildOptionalFieldsToggle() {
-    return GestureDetector(
-      onTap: _toggleOptionalFields,
-      child: _buildGlassContainer(
-        borderColor: Colors.purple,
-        child: Padding(
-          padding: const EdgeInsets.all(14.0),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.tune,
-                    size: 20,
-                    color: purple300,
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    'Additional Details',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-              AnimatedRotation(
-                turns: _showOptionalFields ? 0.5 : 0,
-                duration: const Duration(milliseconds: 300),
-                child: Icon(
-                  Icons.arrow_drop_down,
-                  color: purple300,
-                  size: 22,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildOptionalFields() {
-    return SizeTransition(
-      sizeFactor: _slideController,
-      child: Column(
-        children: [
-          const SizedBox(height: 12),
-          _buildGlassContainer(
-            child: Padding(
-              padding: const EdgeInsets.all(14.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Incident Description (Optional)',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _descriptionController,
-                    maxLines: 3,
-                    style: TextStyle(color: Colors.white, fontSize: 13),
-                    decoration: InputDecoration(
-                      hintText: 'Describe the accident...',
-                      hintStyle: TextStyle(color: Colors.white54, fontSize: 13),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Colors.white30),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Colors.white30),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide(color: Colors.white),
-                      ),
-                      contentPadding: const EdgeInsets.all(12),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          _buildDropdownField(
-            'Priority',
-            _selectedPriority,
-            _priorities,
-            (value) => setState(() => _selectedPriority = value!),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDropdownField(
-    String label,
-    String value,
-    List<String> items,
-    Function(String?) onChanged,
-  ) {
-    return _buildGlassContainer(
-      child: Padding(
-        padding: const EdgeInsets.all(14.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              label,
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.white30),
-              ),
-              child: DropdownButton<String>(
-                value: value,
-                isExpanded: true,
-                dropdownColor: Colors.black87,
-                style: TextStyle(color: Colors.white, fontSize: 13),
-                underline: const SizedBox(),
-                items: items.map((String item) {
-                  return DropdownMenuItem<String>(
-                    value: item,
-                    child: Text(item),
-                  );
-                }).toList(),
-                onChanged: onChanged,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSubmitButton() {
-    return AnimatedBuilder(
-      animation: _pulseController,
-      builder: (context, child) {
-        return Transform.scale(
-          scale: 1.0 + 0.03 * _pulseController.value,
-          child: child,
-        );
-      },
-      child: GestureDetector(
-        onTap: _isLoading ? null : _submitReport,
-        child: Container(
-          width: double.infinity,
-          height: 56,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: _isLoading 
-                  ? [grey700, grey900]
-                  : [red700, red900],
-            ),
-            borderRadius: BorderRadius.circular(28),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.red.withOpacity(0.3),
-                blurRadius: 8,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Stack(
-            children: [
-              if (!_isLoading)
-                Positioned.fill(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(28),
-                      gradient: LinearGradient(
-                        colors: [
-                          Colors.red.withOpacity(0.3),
-                          Colors.red.withOpacity(0.1),
-                        ],
-                      ),
-                    ),
-                  ).animate(onPlay: (controller) => controller.repeat())
-                   .shimmer(duration: 2000.ms),
-                ),
-              
-              Center(
-                child: _isLoading
-                    ? SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(
-                          color: Colors.white,
-                          strokeWidth: 3,
-                        ),
-                      )
-                    : Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.send, size: 22, color: Colors.white),
-                          const SizedBox(width: 10),
-                          Text(
-                            'SUBMIT REPORT',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 1.0,
-                            ),
-                          ),
-                        ],
-                      ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

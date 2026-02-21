@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
+import 'package:http/http.dart';
+import 'package:provider/provider.dart';
+import 'package:incident_reporting_app/provider/auth_provider.dart';
 import 'package:incident_reporting_app/screens/auth/register_screen.dart';
 import 'package:incident_reporting_app/constants/route_names.dart';
 import 'package:incident_reporting_app/services/navigation_service.dart';
@@ -19,62 +22,42 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _isLoading = false;
   bool _obscurePassword = true;
 
-  void _login() async {
-    if (_formKey.currentState!.validate()) {
-      setState(() => _isLoading = true);
+ void _login() async {
+   if (_formKey.currentState!.validate()) {
+     final auth = context.read<AuthProvider>();
+     final success = await auth.login(
+       _emailController.text.trim(),
+       _passwordController.text,
+     );
 
-      final email = _emailController.text.trim();
-      final password = _passwordController.text;
+     if (!mounted) return;
 
-      try {
-        final result = await AuthService.login(email, password);
-
-        setState(() => _isLoading = false);
-
-        if (result['success']) {
-          final user = result['user'];
-          final role = user['role'];
-
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Welcome ${user['name']}'),
-                backgroundColor: Colors.green,
-              ),
-            );
-          }
-
-          _navigateBasedOnRole(role);
-        } else {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Login failed: ${result['error']}'),
-                backgroundColor: Colors.red,
-              ),
-            );
-          }
-        }
-      } catch (e) {
-        setState(() => _isLoading = false);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Connection error: Please check your internet'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-      }
-    }
-  }
+     if (success) {
+       ScaffoldMessenger.of(context).showSnackBar(
+         SnackBar(
+           content: Text('Welcome ${auth.userName}'),
+           backgroundColor: Colors.green,
+         ),
+       );
+       // AuthGate will automatically rebuild and navigate to the right
+       // dashboard because it watches AuthProvider — no manual navigation needed!
+     } else {
+       ScaffoldMessenger.of(context).showSnackBar(
+         SnackBar(
+           content: Text(auth.error ?? 'Login failed'),
+           backgroundColor: Colors.red,
+         ),
+       );
+     }
+   }
+ }
 
   void _navigateBasedOnRole(String role) {
     String routeName;
 
     switch (role) {
       case 'citizen':
-        routeName = RouteNames.userReportScreen;
+        routeName = RouteNames.citizenDashboard;
         break;
       case 'admin':
         routeName = RouteNames.adminDashboard;
@@ -271,3 +254,4 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 }
+

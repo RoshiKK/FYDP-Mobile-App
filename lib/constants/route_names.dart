@@ -10,4 +10,6 @@ class RouteNames {
   static const String hospitalScreen = '/hospitalScreen';
   static const String superAdminScreen = '/superAdminScreen';
   static const String userReportScreen = '/userReportScreen';
+  static const String caseDetailScreen = '/caseDetailScreen';
+  static const String citizenDashboard = '/citizenDashboard';
 }

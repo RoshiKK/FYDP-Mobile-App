@@ -762,7 +762,7 @@ class _DriverScreenState extends State<DriverScreen>
             incidentId: incident.id,
             hasArrived: true,
             selectedHospital:
-                incident.patientStatus?['hospital'] ?? 'Jinnah Hospital',
+                incident.patientStatus?.hospital ?? 'Jinnah Hospital',
             isTransporting: false,
           ),
           isCompleted: true,
@@ -1520,7 +1520,7 @@ class _ModernIncidentCardState extends State<ModernIncidentCard> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  widget.incident.department ?? 'Unknown Department',
+                  widget.incident.assignedDepartment ?? 'Unknown Department',
                   style: const TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: 14,
@@ -1545,7 +1545,7 @@ class _ModernIncidentCardState extends State<ModernIncidentCard> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  widget.incident.exactAddress ?? widget.incident.location,
+                  widget.incident.location.address ?? 'Location not available',
                   style: TextStyle(
                     color: Colors.grey[700],
                     fontSize: 13,
@@ -1569,7 +1569,7 @@ class _ModernIncidentCardState extends State<ModernIncidentCard> {
               ),
               const SizedBox(width: 8),
               Text(
-                _formatDateTime(widget.incident.time),
+                _formatDateTime(widget.incident.createdAt ?? DateTime.now()),
                 style: TextStyle(
                   color: Colors.grey[700],
                   fontSize: 13,

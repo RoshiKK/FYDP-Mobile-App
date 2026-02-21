@@ -549,7 +549,9 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                     .toLowerCase()
                     .contains(_searchQuery.toLowerCase()) ||
                 (incident.reportedBy
-                        ?.toLowerCase()
+                        ?.toString()
+                        .toLowerCase()
+                        
                         .contains(_searchQuery.toLowerCase()) ??
                     false))
             .toList();
@@ -576,7 +578,8 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                     .toLowerCase()
                     .contains(_searchQuery.toLowerCase()) ||
                 (incident.reportedBy
-                        ?.toLowerCase()
+                        ?.toString()
+                        .toLowerCase()
                         .contains(_searchQuery.toLowerCase()) ??
                     false))
             .toList();
@@ -603,7 +606,7 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                     .toLowerCase()
                     .contains(_searchQuery.toLowerCase()) ||
                 (incident.reportedBy
-                        ?.toLowerCase()
+                        ?.toString().toLowerCase()
                         .contains(_searchQuery.toLowerCase()) ??
                     false))
             .toList();
@@ -770,18 +773,18 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _buildPatientDetail(
-                    'Arrival Time', _formatDateTime(incident.time)),
+                    'Arrival Time', _formatDateTime(incident.updatedAt ?? incident.createdAt ?? DateTime.now())),
                 const SizedBox(height: 8),
-                if (incident.location.isNotEmpty)
-                  _buildPatientDetail('From Location', incident.location),
+                if (incident.location != null)
+                  _buildPatientDetail('From Location', incident.location.toString()),
                 const SizedBox(height: 8),
-                if (incident.assignedToData?['driver'] != null)
+                if (incident.assignedTo!= null)
                   _buildPatientDetail(
                       'Ambulance Driver', _getDriverName(incident)),
                 const SizedBox(height: 8),
-                if (incident.patientStatus?['condition'] != null)
+                if (incident.patientStatus?.condition != null)
                   _buildPatientDetail(
-                      'Condition', incident.patientStatus!['condition']),
+                      'Condition', incident.patientStatus!.condition),
               ],
             ),
           ),
@@ -1173,12 +1176,12 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
             children: [
               _buildDetailRow('Patient ID', incident.id),
               _buildDetailRow('Condition',
-                  incident.patientStatus?['condition'] ?? 'Not specified'),
-              _buildDetailRow('Arrival Time', _formatDateTime(incident.time)),
-              _buildDetailRow('Location', incident.location),
+                  incident.patientStatus?.condition ?? 'Not specified'),
+              _buildDetailRow('Arrival Time', _formatDateTime(incident.createdAt ?? DateTime.now())),
+              _buildDetailRow('Location', incident.location as String),
               _buildDetailRow('Priority', incident.priority ?? 'Medium'),
               _buildDetailRow('Status', incident.hospitalStatus ?? 'Pending'),
-              if (incident.assignedToData?['driver'] != null)
+              if (incident.assignedTo != null)
                 _buildDetailRow('Ambulance Driver', _getDriverName(incident)),
               if (incident.description != null)
                 _buildDetailRow('Description', incident.description!),
@@ -1435,13 +1438,12 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
   }
 
   String _getDriverName(Incident incident) {
-    final driver = incident.assignedToData?['driver'];
-    if (driver is Map) {
-      return driver['name'] ?? 'Unknown Driver';
-    }
-    return 'Unknown Driver';
+  final driver = incident.assignedTo;
+  if (driver != null) {
+    return driver.driverName; // Use the property directly from the AssignedTo model
   }
-
+  return 'Not assigned'; // Return default value if null
+}
   String _formatDateTime(DateTime dateTime) {
     final now = DateTime.now();
     final difference = now.difference(dateTime);

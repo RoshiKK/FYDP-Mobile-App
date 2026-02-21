@@ -1,363 +1,566 @@
+// lib/models/incident_model.dart
+
 import 'package:flutter/material.dart';
 
 class Incident {
   final String id;
-  final String? imageUrl;
-  final String location;
-  final DateTime time;
-  final String department;
+  final ReportedBy reportedBy;
+  final String description;
+  final String category;
+  final String priority;
+  final Location location;
+  final List<Photo> photos;
   final String status;
-  final int similarIncidents;
-  final bool? accepted;
-  final String? assignedTo;
-  final String? priority;
-  final String? description;
-  final String? reportedBy;
-  final String? reportedById;
-  final String? patientPickupStatus; // Added field
-  final List<dynamic>? photos;
-  final Map<String, dynamic>? locationData;
-  final Map<String, dynamic>? assignedToData;
-  final Map<String, dynamic>? patientStatus;
-  final String? category;
-  final List<dynamic>? duplicateIncidents;
-  final String? exactAddress;
-  final List<double>? coordinates;
-  String? assignedDriverId;
-  String? assignedDriverName;
-  final DateTime? createdAt;
-  final DateTime? updatedAt;
+  final String driverStatus;
+  final String hospitalStatus;
+  final AssignedTo? assignedTo;
+  final PatientStatus? patientStatus;
   final Map<String, dynamic>? timestamps;
   final List<dynamic>? actions;
-  final String? departmentStatus;
-  final String? driverStatus;
-  final String? hospitalStatus;
+  final int? aiDetectionScore;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
 
   Incident({
     required this.id,
-    this.imageUrl,
+    required this.reportedBy,
+    required this.description,
+    required this.category,
+    required this.priority,
     required this.location,
-    required this.time,
-    required this.department,
+    required this.photos,
     required this.status,
-    this.similarIncidents = 0,
-    this.accepted,
+    required this.driverStatus,
+    required this.hospitalStatus,
     this.assignedTo,
-    this.priority,
-    this.description,
-    this.reportedBy,
-    this.reportedById,
-    this.patientPickupStatus, // Added to constructor
-    this.photos,
-    this.locationData,
-    this.assignedToData,
     this.patientStatus,
-    this.category,
-    this.duplicateIncidents,
-    this.exactAddress,
-    this.coordinates,
-    this.assignedDriverId,
-    this.assignedDriverName,
-    this.createdAt,
-    this.updatedAt,
     this.timestamps,
     this.actions,
-    this.departmentStatus,
-    required this.hospitalStatus,
-    required this.driverStatus,
+    this.aiDetectionScore,
+    this.createdAt,
+    this.updatedAt,
   });
 
   factory Incident.fromJson(Map<String, dynamic> json) {
-    // Handle location data
-    String locationAddress = 'Unknown Location';
-    String exactAddress = 'Unknown Location';
-    List<double>? coordinates;
-    
-    if (json['location'] is Map) {
-      final locationMap = json['location'] as Map<String, dynamic>;
-      locationAddress = locationMap['address'] ?? 'Unknown Location';
-      exactAddress = locationAddress;
-      
-      if (locationMap['coordinates'] is List) {
-        final coords = locationMap['coordinates'] as List;
-        if (coords.length >= 2) {
-          coordinates = [
-            coords[0]?.toDouble() ?? 0.0,
-            coords[1]?.toDouble() ?? 0.0
-          ];
-        }
-      }
-    } else if (json['location'] is String) {
-      locationAddress = json['location'] ?? 'Unknown Location';
-      exactAddress = locationAddress;
+    final String id = json['_id']?.toString() ?? json['id']?.toString() ?? '';
+    print('📄 Parsing Incident | _id: ${json['_id']} → id captured: $id');
+
+    ReportedBy reportedBy;
+    if (json['reportedBy'] is Map) {
+      reportedBy = ReportedBy.fromJson(
+          Map<String, dynamic>.from(json['reportedBy'] as Map));
+    } else {
+      reportedBy = ReportedBy(
+        id: json['reportedBy']?.toString() ?? '',
+        name: 'Unknown',
+        email: '',
+        phone: '',
+      );
     }
 
-    // Handle department assignment
-    String department = 'Not Assigned';
-    if (json['assignedTo'] != null && json['assignedTo'] is Map) {
-      final assignedToMap = json['assignedTo'] as Map<String, dynamic>;
-      department = assignedToMap['department'] ?? 'Not Assigned';
-    }  
+    Location location = Location.fromJson(
+      json['location'] is Map
+          ? Map<String, dynamic>.from(json['location'] as Map)
+          : {},
+    );
 
-    // Handle time
-    DateTime time;
-    try {
-      if (json['createdAt'] is String) {
-        time = DateTime.parse(json['createdAt']);
-      } else if (json['createdAt'] is DateTime) {
-        time = json['createdAt'];
-      } else if (json['time'] is String) {
-        time = DateTime.parse(json['time']);
-      } else if (json['time'] is DateTime) {
-        time = json['time'];
-      } else {
-        time = DateTime.now();
-      }
-    } catch (e) {
-      time = DateTime.now();
+    List<Photo> photos = [];
+    if (json['photos'] is List) {
+      photos = (json['photos'] as List)
+          .map((p) => Photo.fromJson(
+                p is Map ? Map<String, dynamic>.from(p as Map) : {},
+              ))
+          .toList();
     }
 
-    // Parse workflow status fields with null safety
-    final driverStatus = json['driverStatus']?.toString() ?? 'assigned';
-    final hospitalStatus = json['hospitalStatus']?.toString() ?? 'pending';
+    AssignedTo? assignedTo;
+    if (json['assignedTo'] is Map) {
+      assignedTo = AssignedTo.fromJson(
+          Map<String, dynamic>.from(json['assignedTo'] as Map));
+    }
+
+    PatientStatus? patientStatus;
+    if (json['patientStatus'] is Map) {
+      patientStatus = PatientStatus.fromJson(
+          Map<String, dynamic>.from(json['patientStatus'] as Map));
+    }
+
+    DateTime? createdAt =
+        json['createdAt'] != null ? DateTime.tryParse(json['createdAt'].toString()) : null;
+    DateTime? updatedAt =
+        json['updatedAt'] != null ? DateTime.tryParse(json['updatedAt'].toString()) : null;
 
     return Incident(
-      id: json['_id'] ?? json['id'] ?? '',
-      photos: json['photos'],
-      location: exactAddress,
-      exactAddress: exactAddress,
-      coordinates: coordinates,
-      time: time,
-      patientPickupStatus: json['patientPickupStatus'], // Added to factory
-      department: department,
+      id: id,
+      reportedBy: reportedBy,
+      description: json['description'] ?? 'Accident reported',
+      category: json['category'] ?? 'Accident',
+      priority: json['priority'] ?? 'high',
+      location: location,
+      photos: photos,
       status: json['status'] ?? 'pending',
-      priority: json['priority'] ?? 'medium',
-      description: json['description'] ?? 'No description',
-      reportedBy: 'Unknown',
-      reportedById: json['reportedBy']?.toString(),
-      locationData: json['location'] is Map ? json['location'] : null,
-      assignedToData: json['assignedTo'] is Map ? json['assignedTo'] : null,
-      patientStatus: json['patientStatus'] is Map ? json['patientStatus'] : null,
-      similarIncidents: json['duplicateIncidents'] != null && json['duplicateIncidents'] is List 
-          ? (json['duplicateIncidents'] as List).length 
-          : 0,
-      assignedTo: json['assignedTo'] is Map
-          ? ((json['assignedTo'] as Map<String, dynamic>)?['driver']?['name']?.toString())
+      driverStatus: json['driverStatus'] ?? 'assigned',
+      hospitalStatus: json['hospitalStatus'] ?? 'pending',
+      assignedTo: assignedTo,
+      patientStatus: patientStatus,
+      timestamps: json['timestamps'] is Map
+          ? Map<String, dynamic>.from(json['timestamps'] as Map)
           : null,
-      category: json['category'] ?? 'Other',
-      duplicateIncidents: json['duplicateIncidents'],
-      hospitalStatus: hospitalStatus,
-      driverStatus: driverStatus,
-      createdAt: json['createdAt'] is String ? DateTime.parse(json['createdAt']) : null,
-      updatedAt: json['updatedAt'] is String ? DateTime.parse(json['updatedAt']) : null,
-      timestamps: json['timestamps'] is Map ? Map<String, dynamic>.from(json['timestamps']) : null,
-      actions: json['actions'] is List ? List<dynamic>.from(json['actions']) : null,
+      actions: json['actions'] is List ? json['actions'] as List : null,
+      aiDetectionScore: json['aiDetectionScore'],
+      createdAt: createdAt,
+      updatedAt: updatedAt,
     );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      '_id': id,
+      'reportedBy': reportedBy.toJson(),
+      'description': description,
+      'category': category,
+      'priority': priority,
+      'location': location.toJson(),
+      'photos': photos.map((p) => p.toJson()).toList(),
+      'status': status,
+      'driverStatus': driverStatus,
+      'hospitalStatus': hospitalStatus,
+      'assignedTo': assignedTo?.toJson(),
+      'patientStatus': patientStatus?.toJson(),
+      'timestamps': timestamps,
+      'actions': actions,
+      'aiDetectionScore': aiDetectionScore,
+      'createdAt': createdAt?.toIso8601String(),
+      'updatedAt': updatedAt?.toIso8601String(),
+    };
+  }
+
+  bool get isActive {
+    final s = ['in progress', 'transporting', 'assigned', 'enroute'];
+    return s.contains(status.toLowerCase()) || s.contains(driverStatus.toLowerCase());
+  }
+
+  bool get isResolved {
+    return ['resolved', 'admitted', 'delivered', 'completed']
+            .contains(status.toLowerCase()) ||
+        hospitalStatus.toLowerCase() == 'admitted';
+  }
+
+  String get displayStatus {
+    if (hospitalStatus.toLowerCase() == 'admitted') return 'Admitted';
+    if (driverStatus.toLowerCase() == 'transporting') return 'Transporting';
+    if (driverStatus.toLowerCase() == 'assigned') return 'Assigned';
+    if (driverStatus.toLowerCase() == 'arrived') return 'Arrived';
+    return status;
+  }
+
+  String get assignedDriverName => assignedTo?.driverName ?? 'Not assigned';
+  String get assignedDepartment => assignedTo?.department ?? 'Pending';
+  DateTime? get assignedAt => assignedTo?.assignedAt;
+  String get patientCondition => patientStatus?.condition ?? 'Unknown';
+  String get assignedHospital => patientStatus?.hospital ?? 'Not assigned';
+  String get attendingDoctor => patientStatus?.doctor ?? 'Not assigned';
+  String get bedNumber => patientStatus?.bedNumber ?? 'Not assigned';
+  String get reporterName => reportedBy.name;
+  String get reporterEmail => reportedBy.email;
+  String get reporterPhone => reportedBy.phone;
+
+  Color get statusColor {
+    switch (status.toLowerCase()) {
+      case 'resolved':
+      case 'admitted':
+      case 'delivered':
+        return const Color(0xFF2E7D32);
+      case 'in progress':
+      case 'transporting':
+      case 'assigned':
+      case 'enroute':
+        return const Color(0xFFC62828);
+      case 'pending':
+        return const Color(0xFFED6C02);
+      default:
+        return const Color(0xFF757575);
+    }
+  }
+
+  IconData get statusIcon {
+    switch (status.toLowerCase()) {
+      case 'resolved':
+      case 'admitted':
+      case 'delivered':
+        return Icons.check_circle_rounded;
+      case 'in progress':
+      case 'transporting':
+      case 'assigned':
+      case 'enroute':
+        return Icons.sync_rounded;
+      case 'pending':
+        return Icons.schedule_rounded;
+      default:
+        return Icons.info_rounded;
+    }
   }
 
   Incident copyWith({
     String? id,
-    String? imageUrl,
-    String? location,
-    DateTime? time,
-    String? department,
-    String? status,
-    int? similarIncidents,
-    bool? accepted,
-    String? assignedTo,
-    String? priority,
+    ReportedBy? reportedBy,
     String? description,
-    String? reportedBy,
-    String? reportedById,
-    String? patientPickupStatus, // Added to copyWith
-    List<dynamic>? photos,
-    Map<String, dynamic>? locationData,
-    Map<String, dynamic>? assignedToData,
-    Map<String, dynamic>? patientStatus,
     String? category,
-    List<dynamic>? duplicateIncidents,
-    String? exactAddress,
-    List<double>? coordinates,
-    String? assignedDriverId,
-    String? assignedDriverName,
-    DateTime? createdAt,
-    DateTime? updatedAt,
+    String? priority,
+    Location? location,
+    List<Photo>? photos,
+    String? status,
+    String? driverStatus,
+    String? hospitalStatus,
+    AssignedTo? assignedTo,
+    PatientStatus? patientStatus,
     Map<String, dynamic>? timestamps,
     List<dynamic>? actions,
-    String? departmentStatus,
-    String? hospitalStatus,
-    String? driverStatus,
+    int? aiDetectionScore,
+    DateTime? createdAt,
+    DateTime? updatedAt,
   }) {
     return Incident(
       id: id ?? this.id,
-      imageUrl: imageUrl ?? this.imageUrl,
-      location: location ?? this.location,
-      time: time ?? this.time,
-      department: department ?? this.department,
-      status: status ?? this.status,
-      similarIncidents: similarIncidents ?? this.similarIncidents,
-      accepted: accepted ?? this.accepted,
-      assignedTo: assignedTo ?? this.assignedTo,
-      priority: priority ?? this.priority,
-      description: description ?? this.description,
       reportedBy: reportedBy ?? this.reportedBy,
-      reportedById: reportedById ?? this.reportedById,
-      patientPickupStatus: patientPickupStatus ?? this.patientPickupStatus, // Added
-      photos: photos ?? this.photos,
-      locationData: locationData ?? this.locationData,
-      assignedToData: assignedToData ?? this.assignedToData,
-      patientStatus: patientStatus ?? this.patientStatus,
+      description: description ?? this.description,
       category: category ?? this.category,
-      duplicateIncidents: duplicateIncidents ?? this.duplicateIncidents,
-      exactAddress: exactAddress ?? this.exactAddress,
-      coordinates: coordinates ?? this.coordinates,
-      assignedDriverId: assignedDriverId ?? this.assignedDriverId,
-      assignedDriverName: assignedDriverName ?? this.assignedDriverName,
-      createdAt: createdAt ?? this.createdAt,
-      updatedAt: updatedAt ?? this.updatedAt,
+      priority: priority ?? this.priority,
+      location: location ?? this.location,
+      photos: photos ?? this.photos,
+      status: status ?? this.status,
+      driverStatus: driverStatus ?? this.driverStatus,
+      hospitalStatus: hospitalStatus ?? this.hospitalStatus,
+      assignedTo: assignedTo ?? this.assignedTo,
+      patientStatus: patientStatus ?? this.patientStatus,
       timestamps: timestamps ?? this.timestamps,
       actions: actions ?? this.actions,
-      departmentStatus: departmentStatus ?? this.departmentStatus,
-      hospitalStatus: hospitalStatus ?? this.hospitalStatus,
-      driverStatus: driverStatus ?? this.driverStatus,
+      aiDetectionScore: aiDetectionScore ?? this.aiDetectionScore,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 
-  // Helper methods for driver workflow
-  bool get isAssigned => driverStatus == 'assigned';
-  bool get hasArrived => driverStatus == 'arrived';
-  bool get isTransporting => driverStatus == 'transporting';
-  bool get isDelivered => driverStatus == 'delivered';
-  bool get isDriverCompleted => driverStatus == 'completed';
+  void operator [](String other) {}
+}
 
-  // Helper methods for hospital workflow
-  bool get isIncoming => hospitalStatus == 'incoming';
-  bool get isAdmitted => hospitalStatus == 'admitted';
-  bool get isDischarged => hospitalStatus == 'discharged';
+// ─── ReportedBy ───────────────────────────────────────────────────────────────
 
-  // Helper methods for patient pickup status
-  bool get isPatientPickedUp => patientPickupStatus == 'picked_up';
-  bool get isPatientTakenBySomeone => patientPickupStatus == 'taken_by_someone';
-  bool get isPatientExpired => patientPickupStatus == 'expired';
-  
-  // Status progression helpers
-  bool get canMarkArrived => isAssigned;
-  bool get canPickPatient => hasArrived && patientPickupStatus == null;
-  bool get canStartTransporting => isPatientPickedUp;
-  bool get canMarkDelivered => isTransporting;
-  bool get canAdmitPatient => isIncoming;
-  bool get canDischargePatient => isAdmitted;
+class ReportedBy {
+  final String id;
+  final String name;
+  final String email;
+  final String phone;
 
-  String get driverStatusLabel {
-    switch (driverStatus?.toLowerCase()) {
-      case 'assigned':
-        return 'Assigned';
-      case 'arrived':
-        return 'Arrived at Scene';
-      case 'transporting':
-        return 'Transporting to Hospital';
-      case 'delivered':
-        return 'Delivered to Hospital';
-      case 'completed':
-        return 'Completed';
-      default:
-        return 'Unknown';
-    }
+  ReportedBy({
+    required this.id,
+    required this.name,
+    required this.email,
+    required this.phone,
+  });
+
+  factory ReportedBy.fromJson(Map<String, dynamic> json) {
+    return ReportedBy(
+      id: json['_id']?.toString() ?? '',
+      name: json['name'] ?? 'Unknown',
+      email: json['email'] ?? '',
+      phone: json['phone'] ?? '',
+    );
   }
 
-  String get hospitalStatusLabel {
-    switch (hospitalStatus?.toLowerCase()) {
-      case 'incoming':
-        return 'Incoming Patient';
-      case 'admitted':
-        return 'Admitted';
-      case 'discharged':
-        return 'Discharged';
-      default:
-        return 'Unknown';
+  Map<String, dynamic> toJson() =>
+      {'_id': id, 'name': name, 'email': email, 'phone': phone};
+}
+
+// ─── Location ─────────────────────────────────────────────────────────────────
+
+class Location {
+  final String type;
+  final List<double> coordinates;
+  final String address;
+
+  Location({
+    required this.type,
+    required this.coordinates,
+    required this.address,
+  });
+
+  factory Location.fromJson(Map<String, dynamic> json) {
+    List<double> coordinates = [];
+    if (json['coordinates'] is List) {
+      coordinates =
+          (json['coordinates'] as List).map((c) => (c as num).toDouble()).toList();
     }
+    return Location(
+      type: json['type'] ?? 'Point',
+      coordinates: coordinates,
+      address: json['address'] ?? 'Address not available',
+    );
   }
 
-  String get patientPickupStatusLabel {
-    switch (patientPickupStatus?.toLowerCase()) {
-      case 'picked_up':
-        return 'Patient Picked Up';
-      case 'taken_by_someone':
-        return 'Patient Taken by Someone';
-      case 'expired':
-        return 'Patient Expired';
-      default:
-        return 'Not Yet Determined';
-    }
+  Map<String, dynamic> toJson() =>
+      {'type': type, 'coordinates': coordinates, 'address': address};
+
+  double? get latitude => coordinates.length > 1 ? coordinates[1] : null;
+  double? get longitude => coordinates.isNotEmpty ? coordinates[0] : null;
+}
+
+// ─── Photo ────────────────────────────────────────────────────────────────────
+
+class Photo {
+  final String filename;
+  final String originalName;
+  final String url;
+  final int? size;
+  final String? mimetype;
+  final DateTime? uploadedAt;
+
+  Photo({
+    required this.filename,
+    required this.originalName,
+    this.url = '',
+    this.size,
+    this.mimetype,
+    this.uploadedAt,
+  });
+
+  factory Photo.fromJson(Map<String, dynamic> json) {
+    return Photo(
+      filename: json['filename'] ?? '',
+      originalName: json['originalName'] ?? '',
+      url: json['url'] ?? '',
+      size: json['size'],
+      mimetype: json['mimetype'],
+      uploadedAt: json['uploadedAt'] != null
+          ? DateTime.tryParse(json['uploadedAt'].toString())
+          : null,
+    );
   }
 
-  Color get driverStatusColor {
-    switch (driverStatus?.toLowerCase()) {
-      case 'assigned':
-        return Colors.orange;
-      case 'arrived':
-        return Colors.blue;
-      case 'transporting':
-        return Colors.purple;
-      case 'delivered':
-        return Colors.green;
-      case 'completed':
-        return Colors.grey;
-      default:
-        return Colors.grey;
-    }
+  Map<String, dynamic> toJson() => {
+        'filename': filename,
+        'originalName': originalName,
+        'url': url,
+        'size': size,
+        'mimetype': mimetype,
+        'uploadedAt': uploadedAt?.toIso8601String(),
+      };
+}
+
+// ─── AssignedTo ───────────────────────────────────────────────────────────────
+
+class AssignedTo {
+  final String department;
+  final String driver;
+  final String driverName;
+  final DateTime assignedAt;
+
+  AssignedTo({
+    required this.department,
+    required this.driver,
+    required this.driverName,
+    required this.assignedAt,
+  });
+
+  factory AssignedTo.fromJson(Map<String, dynamic> json) {
+    return AssignedTo(
+      department: json['department'] ?? 'Not assigned',
+      driver: json['driver'] ?? '',
+      driverName: json['driverName'] ?? 'Unknown',
+      assignedAt: json['assignedAt'] != null
+          ? DateTime.tryParse(json['assignedAt'].toString()) ?? DateTime.now()
+          : DateTime.now(),
+    );
   }
 
-  Color get hospitalStatusColor {
-    switch (hospitalStatus?.toLowerCase()) {
-      case 'incoming':
-        return Colors.orange;
-      case 'admitted':
-        return Colors.blue;
-      case 'discharged':
-        return Colors.green;
-      default:
-        return Colors.grey;
-    }
+  Map<String, dynamic> toJson() => {
+        'department': department,
+        'driver': driver,
+        'driverName': driverName,
+        'assignedAt': assignedAt.toIso8601String(),
+      };
+}
+
+// ─── PatientStatus ────────────────────────────────────────────────────────────
+
+class PatientStatus {
+  final String condition;
+  final String hospital;
+  final String medicalNotes;
+  final String doctor;
+  final String bedNumber;
+  final DateTime? updatedAt;
+
+  PatientStatus({
+    required this.condition,
+    required this.hospital,
+    required this.medicalNotes,
+    required this.doctor,
+    required this.bedNumber,
+    this.updatedAt,
+  });
+
+  factory PatientStatus.fromJson(Map<String, dynamic> json) {
+    return PatientStatus(
+      condition: json['condition'] ?? 'Unknown',
+      hospital: json['hospital'] ?? 'Not assigned',
+      medicalNotes: json['medicalNotes'] ?? '',
+      doctor: json['doctor'] ?? 'Not assigned',
+      bedNumber: json['bedNumber'] ?? 'Not assigned',
+      updatedAt: json['updatedAt'] != null
+          ? DateTime.tryParse(json['updatedAt'].toString())
+          : null,
+    );
   }
 
-  Color get patientPickupStatusColor {
-    switch (patientPickupStatus?.toLowerCase()) {
-      case 'picked_up':
-        return Colors.green;
-      case 'taken_by_someone':
-        return Colors.orange;
-      case 'expired':
-        return Colors.red;
-      default:
-        return Colors.grey;
+  Map<String, dynamic> toJson() => {
+        'condition': condition,
+        'hospital': hospital,
+        'medicalNotes': medicalNotes,
+        'doctor': doctor,
+        'bedNumber': bedNumber,
+        'updatedAt': updatedAt?.toIso8601String(),
+      };
+}
+
+// ─── IncidentResponse ─────────────────────────────────────────────────────────
+
+class IncidentResponse {
+  final bool success;
+  final int? count;
+  final int? total;
+  final Pagination? pagination;
+  final List<Incident> data;
+
+  IncidentResponse({
+    required this.success,
+    this.count,
+    this.total,
+    this.pagination,
+    required this.data,
+  });
+
+  factory IncidentResponse.fromJson(Map<String, dynamic> json) {
+    print('📦 Parsing IncidentResponse');
+    print('   Keys: ${json.keys.join(', ')}');
+
+    List<Incident> incidents = [];
+    List<dynamic>? rawList;
+
+    // ── CASE 1: json['data'] is a List  ──────────────────────────────────────
+    // Standard shape: { success, count, total, pagination, data: [...] }
+    if (json['data'] is List) {
+      print('✅ json[data] is a List with ${(json['data'] as List).length} items');
+      rawList = json['data'] as List;
     }
+
+    // ── CASE 2: json['data'] is a Map ────────────────────────────────────────
+    else if (json['data'] is Map) {
+      final inner = Map<String, dynamic>.from(json['data'] as Map);
+      print('   json[data] is a Map. Keys: ${inner.keys.join(', ')}');
+
+      if (inner['_id'] != null) {
+        // The map IS a single incident
+        print('✅ json[data] is a single incident');
+        incidents = [Incident.fromJson(inner)];
+      } else {
+        // The map is a wrapper — look for a nested list
+        rawList = _findList(inner);
+      }
+    }
+
+    // ── CASE 3: No data key — look for list at root ───────────────────────────
+    else {
+      rawList = _findList(json);
+    }
+
+    // ── CASE 4: Root is a single incident ────────────────────────────────────
+    if (incidents.isEmpty && rawList == null && json['_id'] != null) {
+      print('✅ Root JSON is a single incident');
+      incidents = [Incident.fromJson(json)];
+    }
+
+    // Parse the list
+    if (rawList != null) {
+      print('✅ Parsing ${rawList.length} incidents from list');
+      incidents = rawList
+          .whereType<Map>()
+          .map((item) => Incident.fromJson(Map<String, dynamic>.from(item)))
+          .toList();
+    }
+
+    print('📊 Total parsed: ${incidents.length}');
+    if (incidents.isNotEmpty) {
+      print('   First ID: ${incidents.first.id}');
+    }
+
+    return IncidentResponse(
+      success: json['success'] ?? true,
+      count: json['count'],
+      total: json['total'],
+      pagination: _parsePagination(json),
+      data: incidents,
+    );
   }
 
-  // Get pickup status icon
-  IconData get patientPickupStatusIcon {
-    switch (patientPickupStatus?.toLowerCase()) {
-      case 'picked_up':
-        return Icons.check_circle;
-      case 'taken_by_someone':
-        return Icons.people;
-      case 'expired':
-        return Icons.warning;
-      default:
-        return Icons.help;
+  /// Searches a map for the first List value, checking known keys first.
+  static List<dynamic>? _findList(Map<String, dynamic> map) {
+    for (final key in ['incidents', 'data', 'results', 'items', 'cases', 'records']) {
+      if (map[key] is List) {
+        print('   Found list under key "$key"');
+        return map[key] as List;
+      }
     }
+    // Fallback: first value that is a List
+    for (final entry in map.entries) {
+      if (entry.value is List) {
+        print('   Found list under key "${entry.key}" (fallback)');
+        return entry.value as List;
+      }
+    }
+    return null;
   }
 
-  // Get patient status summary
-  String get patientStatusSummary {
-    if (patientPickupStatus != null) {
-      return patientPickupStatusLabel;
+  static Pagination? _parsePagination(Map<String, dynamic> json) {
+    if (json['pagination'] is Map) {
+      return Pagination.fromJson(
+          Map<String, dynamic>.from(json['pagination'] as Map));
     }
-    
-    if (patientStatus != null && patientStatus!['condition'] != null) {
-      return patientStatus!['condition'].toString();
+    final inner = json['data'];
+    if (inner is Map && (inner as Map)['pagination'] is Map) {
+      return Pagination.fromJson(
+          Map<String, dynamic>.from((inner)['pagination'] as Map));
     }
-    
-    return 'No patient status available';
+    return null;
   }
+
+  Map<String, dynamic> toJson() => {
+        'success': success,
+        'count': count,
+        'total': total,
+        'pagination': pagination?.toJson(),
+        'data': data.map((i) => i.toJson()).toList(),
+      };
+
+  void operator [](String other) {}
+}
+
+// ─── Pagination ───────────────────────────────────────────────────────────────
+
+class Pagination {
+  final int page;
+  final int pages;
+  final int limit;
+
+  Pagination({required this.page, required this.pages, required this.limit});
+
+  factory Pagination.fromJson(Map<String, dynamic> json) {
+    return Pagination(
+      page: json['page'] ?? 0,
+      pages: json['pages'] ?? 0,
+      limit: json['limit'] ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {'page': page, 'pages': pages, 'limit': limit};
 }

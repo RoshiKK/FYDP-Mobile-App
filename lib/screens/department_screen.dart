@@ -201,22 +201,10 @@ Future<void> _loadUserDepartmentWithVerification() async {
 
     try {
       // Load all incidents and filter by department
-      final incidentsResult = await IncidentService.getIncidents();
-      if (incidentsResult['success'] == true) {
-        final responseData = incidentsResult['data'];
-        List<dynamic> incidentsList = [];
-
-        if (responseData is Map) {
-          final data = responseData['data'];
-          if (data != null && data is List) {
-            incidentsList = data;
-          }
-        } else if (responseData is List) {
-          incidentsList = responseData;
-        }
-
-        final allIncidents =
-            incidentsList.map((item) => Incident.fromJson(item)).toList();
+      final incidentResponse = await IncidentService.getIncidents();
+      
+      if (incidentResponse.success) {
+        final allIncidents = incidentResponse.data;
 
         print('All incidents loaded: ${allIncidents.length}');
         print('Department filter: $_actualDepartmentName');
@@ -225,25 +213,37 @@ Future<void> _loadUserDepartmentWithVerification() async {
           // FIXED: Only show incidents that are assigned to this department AND not completed
           // AND don't have a driver assigned yet (available for assignment)
           activeIncidents = allIncidents.where((incident) {
-            final assignedDept = incident.assignedToData?['department'];
-            final isAssignedToDepartment =
-                assignedDept == _actualDepartmentName;
+            // Get assigned department from the assignedTo object
+            final assignedDept = incident.assignedTo?.department;
+            final isAssignedToDepartment = assignedDept == _actualDepartmentName;
 
             // Only show pending and assigned incidents WITHOUT drivers
-            final hasNoDriver = incident.assignedToData?['driver'] == null;
-            final isAvailableForAssignment =
-                incident.status == 'assigned' && hasNoDriver;
+            final hasNoDriver = incident.assignedTo?.driver == null || 
+                                incident.assignedTo?.driver?.isEmpty == true;
+            
+            // Check if incident is available for driver assignment
+            final isAvailableForAssignment = 
+                (incident.status == 'assigned' || incident.status == 'pending') && 
+                hasNoDriver &&
+                incident.driverStatus != 'assigned' &&
+                incident.driverStatus != 'transporting' &&
+                incident.driverStatus != 'completed';
 
-            final shouldShow =
-                isAssignedToDepartment && isAvailableForAssignment;
+            final shouldShow = isAssignedToDepartment && isAvailableForAssignment;
 
             if (shouldShow) {
-              print(
-                  '🎯 AVAILABLE FOR ASSIGNMENT: ${incident.id} - Dept: $assignedDept - Status: ${incident.status} - Has Driver: ${!hasNoDriver}');
+              print('🎯 AVAILABLE FOR ASSIGNMENT: ${incident.id} - Dept: $assignedDept - Status: ${incident.status} - Driver Status: ${incident.driverStatus} - Has Driver: ${!hasNoDriver}');
             }
 
             return shouldShow;
           }).toList();
+          
+          print('✅ Found ${activeIncidents.length} incidents available for driver assignment');
+        });
+      } else {
+        print('❌ Failed to load incidents');
+        setState(() {
+          activeIncidents = [];
         });
       }
 
@@ -271,7 +271,6 @@ Future<void> _loadUserDepartmentWithVerification() async {
       setState(() => _isLoading = false);
     }
   }
-
 // NEW METHOD: Properly load drivers for the department
   Future<void> _loadDriversForDepartment() async {
   try {
@@ -986,13 +985,13 @@ Future<void> _loadUserDepartmentWithVerification() async {
                 const SizedBox(height: 12),
                 _buildInfoRow(
                   Icons.location_on,
-                  incident.location,
+                  (incident.location?.toString() ?? 'Unknown Location'),
                   Colors.red,
                 ),
                 const SizedBox(height: 8),
                 _buildInfoRow(
                   Icons.access_time,
-                  'Reported ${_formatDateTime(incident.time)}',
+                  'Reported ${_formatDateTime(incident.createdAt ?? incident.createdAt)}',
                   Colors.blue,
                 ),
                 if (incident.assignedTo != null) ...[
@@ -1436,59 +1435,60 @@ Future<void> _loadUserDepartmentWithVerification() async {
     });
   }
 
-  void _acceptIncident(Incident incident) async {
-    try {
-      final result =
-          await IncidentService.updateIncidentStatus(incident.id, 'assigned');
+ void _acceptIncident(Incident incident) async {
+  try {
+    final result = await IncidentService.updateDriverStatus(incident.id, 'assigned');
 
-      if (result['success']) {
-        setState(() {
-          final index = activeIncidents.indexWhere((i) => i.id == incident.id);
-          if (index != -1) {
-            activeIncidents[index] = incident.copyWith(
-              status: 'assigned',
-            );
-          }
-        });
+    if (result['success']) {
+      setState(() {
+        final index = activeIncidents.indexWhere((i) => i.id == incident.id);
+        if (index != -1) {
+          // Use the static copyWith method from IncidentService
+          activeIncidents[index] = IncidentService.copyWith(
+            incident,
+            driverStatus: 'assigned',
+          );
+        }
+      });
 
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Row(
-              children: [
-                const Icon(Icons.check_circle, color: Colors.white, size: 20),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Incident ${incident.id} accepted successfully',
-                    style: const TextStyle(fontSize: 14),
-                  ),
-                ),
-              ],
-            ),
-            backgroundColor: Colors.green,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-          ),
-        );
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: ${result['error']}'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Error accepting incident: $e'),
+          content: Row(
+            children: [
+              const Icon(Icons.check_circle, color: Colors.white, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Incident ${incident.id} accepted successfully',
+                  style: const TextStyle(fontSize: 14),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: Colors.green,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error: ${result['error']}'),
           backgroundColor: Colors.red,
         ),
       );
     }
+  } catch (e) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Error accepting incident: $e'),
+        backgroundColor: Colors.red,
+      ),
+    );
   }
+}
 
   void _viewIncidentDetails(Incident incident) {
     showDialog(
@@ -1519,12 +1519,12 @@ Future<void> _loadUserDepartmentWithVerification() async {
             children: [
               _buildDetailRow('ID', incident.id),
               _buildDetailRow(
-                  'Location', incident.exactAddress ?? incident.location),
-              if (incident.coordinates != null &&
-                  incident.coordinates!.length >= 2)
+                  'Location', incident.location?.toString() ?? 'Unknown Location'),
+              if (incident.location?.coordinates != null &&
+                  incident.location!.coordinates.length >= 2)
                 _buildDetailRow('Coordinates',
-                    '${incident.coordinates![1].toStringAsFixed(6)}, ${incident.coordinates![0].toStringAsFixed(6)}'),
-              _buildDetailRow('Time', _formatDateTime(incident.time)),
+                    '${incident.location!.coordinates[1].toStringAsFixed(6)}, ${incident.location!.coordinates[0].toStringAsFixed(6)}'),
+              _buildDetailRow('Time', _formatDateTime(incident.createdAt ?? incident.updatedAt)),
               _buildDetailRow('Status', incident.status),
               _buildDetailRow('Priority', incident.priority ?? 'Medium'),
               if (incident.description != null &&
@@ -1533,7 +1533,7 @@ Future<void> _loadUserDepartmentWithVerification() async {
               if (incident.category != null)
                 _buildDetailRow('Category', incident.category!),
               if (incident.reportedBy != null)
-                _buildDetailRow('Reported By', incident.reportedBy!),
+                _buildDetailRow('Reported By', incident.reportedBy as String),
             ],
           ),
         ),
@@ -1549,10 +1549,10 @@ Future<void> _loadUserDepartmentWithVerification() async {
               ),
             ),
           ),
-          if (incident.coordinates != null && incident.coordinates!.length >= 2)
+          if (incident.location?.coordinates != null && incident.location!.coordinates.length >= 2)
             TextButton(
               onPressed: () => _openInMaps(
-                  incident.coordinates![1], incident.coordinates![0]),
+                  incident.location!.coordinates[1], incident.location!.coordinates[0]),
               child: Text(
                 'Open in Maps',
                 style: TextStyle(
@@ -1796,58 +1796,45 @@ Future<void> _loadUserDepartmentWithVerification() async {
       print('🚗 Assigning driver $driverId to incident ${incident.id}');
 
       // First assign the driver using the correct endpoint
-      final assignResult =
-          await IncidentService.assignDriver(incident.id, driverId);
+      await IncidentService.assignDriver(incident, driverId, _actualDepartmentName);
 
-      if (assignResult['success']) {
-        print('✅ Driver assigned successfully');
+      print('✅ Driver assigned successfully');
 
-        // Remove from active incidents immediately
-        setState(() {
-          activeIncidents.removeWhere((i) => i.id == incident.id);
-        });
+      // Remove from active incidents immediately
+      setState(() {
+        activeIncidents.removeWhere((i) => i.id == incident.id);
+      });
 
-        // Show success message
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Row(
-                children: [
-                  const Icon(Icons.check_circle, color: Colors.white, size: 20),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Driver assigned successfully! Incident is now visible to driver.',
-                      style: const TextStyle(fontSize: 14),
-                    ),
+      // Show success message
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(Icons.check_circle, color: Colors.white, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Driver assigned successfully! Incident is now visible to driver.',
+                    style: const TextStyle(fontSize: 14),
                   ),
-                ],
-              ),
-              backgroundColor: Colors.green,
-              behavior: SnackBarBehavior.floating,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-              duration: const Duration(seconds: 3),
+                ),
+              ],
             ),
-          );
-        }
-
-        print('✅ Driver assigned to incident ${incident.id} successfully');
-
-        // Refresh data to get updated state from server
-        await _loadDashboardData();
-      } else {
-        print('❌ Failed to assign driver: ${assignResult['error']}');
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Error: ${assignResult['error']}'),
-              backgroundColor: Colors.red,
+            backgroundColor: Colors.green,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
             ),
-          );
-        }
+            duration: const Duration(seconds: 3),
+          ),
+        );
       }
+
+      print('✅ Driver assigned to incident ${incident.id} successfully');
+
+      // Refresh data to get updated state from server
+      await _loadDashboardData();
     } catch (e) {
       print('💥 Error assigning driver: $e');
       if (mounted) {
@@ -2081,4 +2068,12 @@ Future<void> _loadUserDepartmentWithVerification() async {
     return 'Unknown time';
   }
 }
+}
+
+extension on Object {
+  void operator [](String other) {}
+}
+
+extension on bool {
+  operator [](String other) {}
 }
