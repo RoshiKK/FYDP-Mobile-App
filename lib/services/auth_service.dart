@@ -96,46 +96,49 @@ class AuthService {
 }
 
   static Future<Map<String, dynamic>> register(Map<String, dynamic> userData) async {
-    try {
-      print('📝 Attempting registration for: ${userData['email']}');
-      
-      final response = await ApiService.post('/auth/register', userData);
+  try {
+    print('📝 Attempting registration for: ${userData['email']}');
+    print('📝 Full registration data: $userData');
+    
+    final response = await ApiService.post('/auth/register', userData);
 
-      print('📥 Registration response: ${response['success']}');
+    print('📥 Registration response: ${response['success']}');
+    print('📥 Full response: $response');
+    
+    if (response['success']) {
+      final token = response['data']['token'];
+      final user = response['data']['user'];
       
-      if (response['success']) {
-        final token = response['data']['token'];
-        final user = response['data']['user'];
-        
-        // Save token and user data
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(_tokenKey, token);
-        await prefs.setString(_userKey, json.encode(user));
-        
-        ApiService.setAuthToken(token);
-        
-        print('✅ Registration successful for: ${user['email']}');
-        
-        return {
-          'success': true,
-          'user': user,
-          'token': token,
-        };
-      } else {
-        print('❌ Registration failed: ${response['error']}');
-        return {
-          'success': false,
-          'error': response['error'] ?? 'Registration failed',
-        };
-      }
-    } catch (e) {
-      print('💥 Registration exception: $e');
+      // Save token and user data
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_tokenKey, token);
+      await prefs.setString(_userKey, json.encode(user));
+      
+      ApiService.setAuthToken(token);
+      
+      print('✅ Registration successful for: ${user['email']}');
+      
+      return {
+        'success': true,
+        'user': user,
+        'token': token,
+      };
+    } else {
+      print('❌ Registration failed: ${response['error']}');
+      print('❌ Status code: ${response['statusCode']}');
       return {
         'success': false,
-        'error': 'Connection error: $e',
+        'error': response['error'] ?? 'Registration failed',
       };
     }
+  } catch (e) {
+    print('💥 Registration exception: $e');
+    return {
+      'success': false,
+      'error': 'Connection error: $e',
+    };
   }
+}
 
   static Future<Map<String, dynamic>> getCurrentUser() async {
     try {
