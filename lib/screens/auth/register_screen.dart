@@ -26,7 +26,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _isLoading = false;
   bool _obscurePassword = true;
   String _selectedRole = 'citizen';
+  String? _selectedAmbulanceService;
   String? _selectedBloodGroup;
+
+  final List<String> _ambulanceServices = [
+    'Edhi Foundation',
+    'Chippa Ambulance',
+  ];
 
   final List<String> _bloodGroups = [
     'A+',
@@ -77,11 +83,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
         // Add driver-specific fields if role is driver
         if (isDriver) {
           userData.addAll({
-            'ambulanceService': _ambulanceServiceController.text.trim(),
+            'ambulanceService': _selectedAmbulanceService,
             'drivingLicense': _licenseController.text.trim(),
-            'department': 'Rescue 1122',
+            'department': _selectedAmbulanceService, // Same as ambulance service
+            // Additional driver fields (optional)
+            'bloodGroup': _selectedBloodGroup,
+            'vehicleRegistration': _vehicleRegController.text.trim(),
+            'emergencyContact': _emergencyContactController.text.trim(),
+            'experience': _experienceController.text.trim(),
           });
         }
+
+        print('📝 Registration data being sent: $userData');
 
         // Call the registration API
         final result = await AuthService.register(userData);
@@ -195,7 +208,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             setState(() {
                               _selectedRole = value!;
                               // Clear driver-specific fields
-                              _ambulanceServiceController.clear();
+                              _selectedAmbulanceService = null;
                               _licenseController.clear();
                               _vehicleRegController.clear();
                               _emergencyContactController.clear();
@@ -300,149 +313,35 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   ),
                   const SizedBox(height: 8),
 
-                  // Phone Number (All users)
+                  // Phone Number (All users) - FIXED: 11 digits validation
                   TextFormField(
                     controller: _phoneController,
                     decoration: const InputDecoration(
-                      labelText: 'Phone Number',
+                      labelText: 'Phone Number (11 digits)',
                       prefixIcon: Icon(Icons.phone),
-                      hintText: '03001234567',
+                      hintText: '03123456789',
+                      helperText: 'Enter 11 digits starting with 03',
                     ),
                     keyboardType: TextInputType.phone,
+                    maxLength: 11,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(11),
+                    ],
                     validator: (value) {
                       if (value == null || value.isEmpty) {
                         return 'Enter phone number';
                       }
-                      if (value.length < 11) {
-                        return 'Enter valid phone number';
+                      if (value.length != 11) {
+                        return 'Phone must be exactly 11 digits';
+                      }
+                      if (!value.startsWith('03')) {
+                        return 'Phone must start with 03';
                       }
                       return null;
                     },
                   ),
                   const SizedBox(height: 16),
-
-                  // Driver-specific fields
-                  if (isDriver) ...[
-                    // Ambulance Service
-                    TextFormField(
-                      controller: _ambulanceServiceController,
-                      decoration: const InputDecoration(
-                        labelText: 'Ambulance Service/Company',
-                        prefixIcon: Icon(Icons.local_hospital),
-                        hintText: 'e.g., Edhi Ambulance Service',
-                      ),
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return 'Enter ambulance service name';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Driving License
-                    TextFormField(
-                      controller: _licenseController,
-                      decoration: const InputDecoration(
-                        labelText: 'Driving License Number',
-                        prefixIcon: Icon(Icons.badge),
-                      ),
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return 'Enter license number';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Vehicle Registration
-                    TextFormField(
-                      controller: _vehicleRegController,
-                      decoration: const InputDecoration(
-                        labelText: 'Vehicle Registration Number',
-                        prefixIcon: Icon(Icons.directions_car),
-                        hintText: 'e.g., ABC-123',
-                      ),
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return 'Enter vehicle registration number';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Years of Experience
-                    TextFormField(
-                      controller: _experienceController,
-                      decoration: const InputDecoration(
-                        labelText: 'Years of Driving Experience',
-                        prefixIcon: Icon(Icons.calendar_today),
-                      ),
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return 'Enter years of experience';
-                        }
-                        int? years = int.tryParse(value);
-                        if (years == null || years < 1) {
-                          return 'Enter valid experience (minimum 1 year)';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Blood Group
-                    DropdownButtonFormField<String>(
-                      value: _selectedBloodGroup,
-                      decoration: const InputDecoration(
-                        labelText: 'Blood Group',
-                        prefixIcon: Icon(Icons.bloodtype),
-                      ),
-                      items: _bloodGroups.map((bloodGroup) {
-                        return DropdownMenuItem(
-                          value: bloodGroup,
-                          child: Text(bloodGroup),
-                        );
-                      }).toList(),
-                      onChanged: (value) {
-                        setState(() {
-                          _selectedBloodGroup = value;
-                        });
-                      },
-                      validator: (value) {
-                        if (value == null) {
-                          return 'Select blood group';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Emergency Contact
-                    TextFormField(
-                      controller: _emergencyContactController,
-                      decoration: const InputDecoration(
-                        labelText: 'Emergency Contact Number',
-                        prefixIcon: Icon(Icons.contact_phone),
-                        hintText: '03001234567',
-                      ),
-                      keyboardType: TextInputType.phone,
-                      validator: (value) {
-                        if (value == null || value.isEmpty) {
-                          return 'Enter emergency contact';
-                        }
-                        if (value.length < 11) {
-                          return 'Enter valid contact number';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                  ],
 
                   // Password
                   TextFormField(
@@ -475,6 +374,155 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     },
                   ),
                   const SizedBox(height: 24),
+
+                  // Driver-specific fields section
+                  if (isDriver) ...[
+                    const Divider(),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Driver Information',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: Colors.red,
+                          ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Ambulance Service Dropdown (REQUIRED)
+                    DropdownButtonFormField<String>(
+                      value: _selectedAmbulanceService,
+                      decoration: const InputDecoration(
+                        labelText: 'Ambulance Service *',
+                        prefixIcon: Icon(Icons.local_hospital),
+                      ),
+                      hint: const Text('Select Ambulance Service'),
+                      items: _ambulanceServices.map((service) {
+                        return DropdownMenuItem(
+                          value: service,
+                          child: Text(service),
+                        );
+                      }).toList(),
+                      onChanged: (value) {
+                        setState(() {
+                          _selectedAmbulanceService = value;
+                        });
+                      },
+                      validator: (value) {
+                        if (value == null || value.isEmpty) {
+                          return 'Ambulance service is required';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Driving License (REQUIRED)
+                    TextFormField(
+                      controller: _licenseController,
+                      decoration: const InputDecoration(
+                        labelText: 'Driving License Number *',
+                        prefixIcon: Icon(Icons.badge),
+                      ),
+                      validator: (value) {
+                        if (value == null || value.isEmpty) {
+                          return 'License number is required';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Vehicle Registration (REQUIRED)
+                    TextFormField(
+                      controller: _vehicleRegController,
+                      decoration: const InputDecoration(
+                        labelText: 'Vehicle Registration Number *',
+                        prefixIcon: Icon(Icons.directions_car),
+                        hintText: 'e.g., ABC-123',
+                      ),
+                      validator: (value) {
+                        if (value == null || value.isEmpty) {
+                          return 'Vehicle registration is required';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Years of Experience (REQUIRED)
+                    TextFormField(
+                      controller: _experienceController,
+                      decoration: const InputDecoration(
+                        labelText: 'Years of Driving Experience *',
+                        prefixIcon: Icon(Icons.calendar_today),
+                      ),
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      validator: (value) {
+                        if (value == null || value.isEmpty) {
+                          return 'Years of experience is required';
+                        }
+                        int? years = int.tryParse(value);
+                        if (years == null || years < 1) {
+                          return 'Enter valid experience (minimum 1 year)';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Emergency Contact (REQUIRED) - Also 11 digits
+                    TextFormField(
+                      controller: _emergencyContactController,
+                      decoration: const InputDecoration(
+                        labelText: 'Emergency Contact Number *',
+                        prefixIcon: Icon(Icons.contact_phone),
+                        hintText: '03123456789',
+                        helperText: 'Enter 11 digits starting with 03',
+                      ),
+                      keyboardType: TextInputType.phone,
+                      maxLength: 11,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(11),
+                      ],
+                      validator: (value) {
+                        if (value == null || value.isEmpty) {
+                          return 'Emergency contact is required';
+                        }
+                        if (value.length != 11) {
+                          return 'Contact must be exactly 11 digits';
+                        }
+                        if (!value.startsWith('03')) {
+                          return 'Contact must start with 03';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Blood Group (Optional)
+                    DropdownButtonFormField<String>(
+                      value: _selectedBloodGroup,
+                      decoration: const InputDecoration(
+                        labelText: 'Blood Group (Optional)',
+                        prefixIcon: Icon(Icons.bloodtype),
+                      ),
+                      hint: const Text('Select Blood Group'),
+                      items: _bloodGroups.map((bloodGroup) {
+                        return DropdownMenuItem(
+                          value: bloodGroup,
+                          child: Text(bloodGroup),
+                        );
+                      }).toList(),
+                      onChanged: (value) {
+                        setState(() {
+                          _selectedBloodGroup = value;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 24),
+                  ],
 
                   _isLoading
                       ? const Center(child: CircularProgressIndicator())

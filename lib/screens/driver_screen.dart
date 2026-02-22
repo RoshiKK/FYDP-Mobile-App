@@ -11,6 +11,11 @@ import 'package:incident_reporting_app/services/dashboard_service.dart';
 import 'package:incident_reporting_app/services/auth_service.dart';
 import 'package:incident_reporting_app/services/state_persistence_service.dart';
 import 'package:incident_reporting_app/services/driver_service.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:geocoding/geocoding.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class DriverScreen extends StatefulWidget {
   const DriverScreen({super.key});
@@ -32,8 +37,30 @@ class _DriverScreenState extends State<DriverScreen>
   Map<String, dynamic>? currentUser;
   String? currentDriverId;
 
+  // Map related variables
+  LatLng? _currentLocation;
+  late MapController _mapController;
+  bool _isGettingLocation = false;
+  String _location = "Getting location...";
+  String _exactAddress = "Fetching address...";
+  double? _latitude;
+  double? _longitude;
+
   // Track progress state for each incident
   final Map<String, DriverIncidentProgress> _incidentProgress = {};
+
+  // Color constants
+  static const Color red700 = Color(0xFFD32F2F);
+  static const Color red900 = Color(0xFFB71C1C);
+  static const Color blue300 = Color(0xFF64B5F6);
+  static const Color blue700 = Color(0xFF1976D2);
+  static const Color blue900 = Color(0xFF0D47A1);
+  static const Color orange700 = Color(0xFFF57C00);
+  static const Color orange900 = Color(0xFFE65100);
+  static const Color purple300 = Color(0xFFBA68C8);
+  static const Color green300 = Color(0xFF81C784);
+  static const Color green700 = Color(0xFF388E3C);
+  static const Color green900 = Color(0xFF1B5E20);
 
   @override
   void initState() {
@@ -43,40 +70,223 @@ class _DriverScreenState extends State<DriverScreen>
       vsync: this,
     )..repeat();
 
+    _mapController = MapController();
+
     _initializeDriverData();
+
+    // Get location after a small delay
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _getCurrentLocation();
+    });
+  }
+
+  Future<void> _getCurrentLocation() async {
+    if (_isGettingLocation) return;
+
+    setState(() {
+      _isGettingLocation = true;
+      _location = 'Getting your location...';
+      _exactAddress = 'Fetching exact address...';
+    });
+
+    try {
+      bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        setState(() {
+          _location = 'Location services disabled';
+          _exactAddress = 'Enable location services in settings';
+          _isGettingLocation = false;
+        });
+        return;
+      }
+
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+        if (permission == LocationPermission.denied) {
+          setState(() {
+            _location = 'Location permission denied';
+            _exactAddress = 'Please grant location permission';
+            _isGettingLocation = false;
+          });
+          return;
+        }
+      }
+
+      if (permission == LocationPermission.deniedForever) {
+        setState(() {
+          _location = 'Location permission permanently denied';
+          _exactAddress = 'Enable in app settings';
+          _isGettingLocation = false;
+        });
+        return;
+      }
+
+      Position position = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high,
+      ).timeout(const Duration(seconds: 30));
+
+      List<Placemark> placemarks = [];
+      try {
+        placemarks = await placemarkFromCoordinates(
+          position.latitude,
+          position.longitude,
+        ).timeout(const Duration(seconds: 10));
+      } catch (e) {
+        print('Error getting placemarks: $e');
+      }
+
+      String exactAddress =
+          'Lat: ${position.latitude.toStringAsFixed(6)}, Lng: ${position.longitude.toStringAsFixed(6)}';
+      if (placemarks.isNotEmpty) {
+        exactAddress = _formatAddress(placemarks.first);
+      }
+
+      setState(() {
+        _latitude = position.latitude;
+        _longitude = position.longitude;
+        _currentLocation = LatLng(position.latitude, position.longitude);
+        _location =
+            '${position.latitude.toStringAsFixed(6)}, ${position.longitude.toStringAsFixed(6)}';
+        _exactAddress = exactAddress;
+        _isGettingLocation = false;
+      });
+
+      Future.delayed(const Duration(milliseconds: 300), () {
+        if (_currentLocation != null && mounted) {
+          _mapController.move(_currentLocation!, 14.0);
+        }
+      });
+    } on TimeoutException {
+      setState(() {
+        _location = 'Location timeout';
+        _exactAddress = 'Please try refreshing';
+        _isGettingLocation = false;
+      });
+    } catch (e) {
+      print('Location error: $e');
+      setState(() {
+        _location = 'Error getting location';
+        _exactAddress = 'Tap refresh to try again';
+        _isGettingLocation = false;
+      });
+    }
+  }
+
+  String _formatAddress(Placemark placemark) {
+    List<String> parts = [];
+
+    if (placemark.street != null && placemark.street!.isNotEmpty) {
+      parts.add(placemark.street!);
+    }
+
+    if (placemark.subLocality != null && placemark.subLocality!.isNotEmpty) {
+      parts.add(placemark.subLocality!);
+    } else if (placemark.locality != null && placemark.locality!.isNotEmpty) {
+      parts.add(placemark.locality!);
+    }
+
+    if (placemark.administrativeArea != null &&
+        placemark.administrativeArea!.isNotEmpty) {
+      parts.add(placemark.administrativeArea!);
+    }
+
+    if (placemark.country != null && placemark.country!.isNotEmpty) {
+      parts.add(placemark.country!);
+    }
+
+    if (parts.isEmpty) {
+      return 'Lat: ${_latitude?.toStringAsFixed(6) ?? '?'}, Lng: ${_longitude?.toStringAsFixed(6) ?? '?'}';
+    }
+
+    return parts.join(', ');
+  }
+
+  Future<void> _openInMaps() async {
+    if (_latitude == null || _longitude == null) return;
+
+    final url =
+        'https://www.google.com/maps/search/?api=1&query=$_latitude,$_longitude';
+    final uri = Uri.parse(url);
+
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri);
+    } else {
+      _showErrorSnackBar('Could not open maps');
+    }
+  }
+
+  Future<void> _openIncidentInMaps(Incident incident) async {
+    double? lat;
+    double? lng;
+
+    // Extract coordinates from incident
+    if (incident.location != null) {
+      // Parse location string if it contains coordinates
+      final locationStr = incident.location;
+      final coords = _parseCoordinatesFromString(locationStr);
+      if (coords != null) {
+        lat = coords.$1;
+        lng = coords.$2;
+      }
+    }
+
+    if (lat != null && lng != null && _latitude != null && _longitude != null) {
+      final url =
+          'https://www.google.com/maps/dir/?api=1&origin=$_latitude,$_longitude&destination=$lat,$lng&travelmode=driving';
+      final uri = Uri.parse(url);
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri);
+      }
+    }
+  }
+
+  (double, double)? _parseCoordinatesFromString(String locationStr) {
+    // Try to parse coordinates from string like "lat, lng" or "latitude: x, longitude: y"
+    try {
+      final regex = RegExp(r'(-?\d+\.?\d*)');
+      final matches = regex.allMatches(locationStr).toList();
+      if (matches.length >= 2) {
+        final lat = double.parse(matches[0].group(0)!);
+        final lng = double.parse(matches[1].group(0)!);
+        return (lat, lng);
+      }
+    } catch (e) {
+      print('Error parsing coordinates: $e');
+    }
+    return null;
+  }
+
+  @override
+  void dispose() {
+    _pulseController.dispose();
+    _mapController.dispose();
+    super.dispose();
   }
 
   Future<void> _initializeDriverData() async {
     setState(() => _isLoading = true);
 
     try {
-      // Debug token status first
       await AuthService.debugTokenStatus();
 
-      // Load current user data with enhanced error handling
       final userResult = await _loadCurrentUserWithFallback();
 
       if (userResult['success']) {
         final user = userResult['data'];
         setState(() {
           currentUser = user;
-          // ENHANCED: Try multiple ID field names with priority
           currentDriverId = user['_id'] ?? user['id'] ?? user['userId'];
         });
 
         if (currentDriverId == null) {
           print('❌ CRITICAL: Could not extract driver ID from user data');
-          print('👤 User data fields: ${user.keys.toList()}');
-
-          // Fallback: Try to extract ID from any field that might contain it
           currentDriverId = _extractDriverIdFromUserData(user);
         }
 
         if (currentDriverId != null) {
           print(
               '👤 Current driver loaded: ${currentUser?['name']} - ID: $currentDriverId');
-
-          // Load saved progress for this driver
           await _loadSavedProgress();
         } else {
           _showErrorSnackBar(
@@ -85,15 +295,12 @@ class _DriverScreenState extends State<DriverScreen>
         }
       } else {
         print('❌ Failed to load current user: ${userResult['error']}');
-        // Try to use stored user data as fallback
         await _tryStoredUserFallback();
       }
 
-      // Load all other data only if we have a driver ID
       if (currentDriverId != null) {
         await _loadDriverData();
       } else {
-        // If we still don't have a driver ID, show error and return
         _showErrorSnackBar(
             'Unable to load driver information. Please try logging out and back in.');
         setState(() => _isLoading = false);
@@ -116,7 +323,6 @@ class _DriverScreenState extends State<DriverScreen>
     }
   }
 
-  // NEW: Fallback method using stored user data
   Future<void> _tryStoredUserFallback() async {
     try {
       final storedUserResult = await AuthService.getStoredUser();
@@ -139,9 +345,7 @@ class _DriverScreenState extends State<DriverScreen>
     }
   }
 
-  // NEW: Enhanced user loading with multiple fallbacks
   Future<Map<String, dynamic>> _loadCurrentUserWithFallback() async {
-    // First try the regular endpoint
     final apiResult = await AuthService.getCurrentUser();
 
     if (apiResult['success']) {
@@ -150,17 +354,14 @@ class _DriverScreenState extends State<DriverScreen>
 
     print('❌ API user load failed: ${apiResult['error']}');
 
-    // Try stored user as fallback
     final storedResult = await AuthService.getStoredUser();
     if (storedResult['success']) {
       print('✅ Using stored user data as fallback');
       return storedResult;
     }
 
-    // Last resort: create minimal user data from token
     final token = await AuthService.getCurrentToken();
     if (token != null) {
-      // Try to extract basic info from token (this is a fallback)
       try {
         final parts = token.split('.');
         if (parts.length > 1) {
@@ -181,19 +382,15 @@ class _DriverScreenState extends State<DriverScreen>
     return {'success': false, 'error': 'All user loading methods failed'};
   }
 
-  // Helper method to extract driver ID from user data
   String? _extractDriverIdFromUserData(Map<String, dynamic> user) {
-    // Try to find any field that might contain the ID
     for (var key in user.keys) {
       final value = user[key];
       if (value is String && value.length == 24) {
-        // MongoDB ObjectId length
         print('🎯 Found potential ID in field "$key": $value');
         return value;
       }
     }
 
-    // Last resort: use email as identifier (not ideal but works temporarily)
     final email = user['email'];
     if (email != null) {
       print('⚠️ Using email as fallback ID: $email');
@@ -207,12 +404,10 @@ class _DriverScreenState extends State<DriverScreen>
     if (currentDriverId == null) return;
 
     try {
-      // Get current active incident
       final currentIncidentId =
           await StatePersistenceService.getCurrentIncident(currentDriverId!);
 
       if (currentIncidentId != null) {
-        // Load progress for this incident
         final progress = await StatePersistenceService.getDriverProgress(
             currentDriverId!, currentIncidentId);
         if (progress != null) {
@@ -230,18 +425,19 @@ class _DriverScreenState extends State<DriverScreen>
 
   Future<void> _loadDriverData() async {
     setState(() => _isLoading = true);
-    
+
     try {
       final incidentsResult = await DriverService.getMyAssignedIncidents();
-      
+
       if (incidentsResult['success'] == true) {
         List<dynamic> incidentsList = incidentsResult['data'] ?? [];
-        
+
         setState(() {
           assignedIncidents = incidentsList
               .where((item) {
                 final incident = Incident.fromJson(item);
-                return incident.status == 'assigned' || incident.status == 'in_progress';
+                return incident.status == 'assigned' ||
+                    incident.status == 'in_progress';
               })
               .map((item) => Incident.fromJson(item))
               .toList();
@@ -254,8 +450,9 @@ class _DriverScreenState extends State<DriverScreen>
               .map((item) => Incident.fromJson(item))
               .toList();
         });
-        
-        print('✅ Driver data loaded: ${assignedIncidents.length} assigned, ${completedIncidents.length} completed');
+
+        print(
+            '✅ Driver data loaded: ${assignedIncidents.length} assigned, ${completedIncidents.length} completed');
       }
     } catch (e) {
       print('❌ Error loading driver data: $e');
@@ -264,10 +461,29 @@ class _DriverScreenState extends State<DriverScreen>
     }
   }
 
-  @override
-  void dispose() {
-    _pulseController.dispose();
-    super.dispose();
+  Widget _buildGlassContainer(
+      {required Widget child, Color borderColor = Colors.white30}) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.black.withOpacity(0.3),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: borderColor.withOpacity(0.5)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.2),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: BackdropFilter(
+          filter: const ColorFilter.mode(Colors.transparent, BlendMode.srcOver),
+          child: child,
+        ),
+      ),
+    );
   }
 
   @override
@@ -309,7 +525,6 @@ class _DriverScreenState extends State<DriverScreen>
         ],
       ),
       actions: [
-        // Status indicator
         Container(
           margin: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -361,7 +576,6 @@ class _DriverScreenState extends State<DriverScreen>
           icon: const Icon(Icons.notifications, color: Colors.black87),
           onPressed: () => _showNotifications(),
         ),
-        // Refresh button
         IconButton(
           icon: const Icon(Icons.refresh, color: Colors.black87),
           onPressed: _refreshData,
@@ -374,12 +588,17 @@ class _DriverScreenState extends State<DriverScreen>
     return RefreshIndicator(
       onRefresh: () async {
         await _loadDriverData();
+        await _getCurrentLocation();
       },
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         child: Column(
           children: [
             _buildDriverStatsCard(),
+            const SizedBox(height: 16),
+            _buildMapSection(),
+            const SizedBox(height: 16),
+            _buildMapControls(),
             const SizedBox(height: 16),
             _buildQuickActions(),
             const SizedBox(height: 16),
@@ -511,6 +730,336 @@ class _DriverScreenState extends State<DriverScreen>
     );
   }
 
+  Widget _buildMapSection() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: _buildGlassContainer(
+        borderColor: Colors.green,
+        child: Container(
+          height: 250,
+          width: double.infinity,
+          child: Stack(
+            children: [
+              // Map Background
+              Positioned.fill(
+                child: _currentLocation == null
+                    ? Center(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const CircularProgressIndicator(
+                                color: Colors.green),
+                            const SizedBox(height: 12),
+                            Text(
+                              'Loading map...',
+                              style: TextStyle(
+                                  color: Colors.white70, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                      )
+                    : FlutterMap(
+                        mapController: _mapController,
+                        options: MapOptions(
+                          center: _currentLocation!,
+                          zoom: 14.0,
+                          interactiveFlags: InteractiveFlag.all,
+                          maxZoom: 19.0,
+                          minZoom: 3.0,
+                        ),
+                        children: [
+                          TileLayer(
+                            urlTemplate:
+                                'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                            subdomains: const ['a', 'b', 'c'],
+                            userAgentPackageName: 'com.incident.reporting.app',
+                            maxZoom: 19,
+                            backgroundColor: Colors.grey[100],
+                          ),
+                          // Driver's current location marker (ambulance)
+                          MarkerLayer(
+                            markers: [
+                              Marker(
+                                point: _currentLocation!,
+                                width: 60,
+                                height: 60,
+                                child: Column(
+                                  children: [
+                                    Icon(
+                                      Icons.local_hospital,
+                                      color: Colors.red,
+                                      size: 35,
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white,
+                                        borderRadius: BorderRadius.circular(8),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color:
+                                                Colors.black.withOpacity(0.2),
+                                            blurRadius: 4,
+                                            offset: const Offset(0, 2),
+                                          ),
+                                        ],
+                                      ),
+                                      child: Text(
+                                        'You',
+                                        style: TextStyle(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.red[700],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          // Incident markers
+                          MarkerLayer(
+                            markers: [
+                              for (var incident in assignedIncidents)
+                                Marker(
+                                  point: _getLatLngFromIncident(incident),
+                                  width: 50,
+                                  height: 50,
+                                  child: GestureDetector(
+                                    onTap: () => _showIncidentDetails(incident),
+                                    child: Column(
+                                      children: [
+                                        Icon(
+                                          Icons.warning_amber,
+                                          color: Colors.orange,
+                                          size: 30,
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 4, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: Colors.white,
+                                            borderRadius:
+                                                BorderRadius.circular(4),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: Colors.black
+                                                    .withOpacity(0.2),
+                                                blurRadius: 4,
+                                                offset: const Offset(0, 2),
+                                              ),
+                                            ],
+                                          ),
+                                          child: Text(
+                                            'Incident',
+                                            style: TextStyle(
+                                              fontSize: 8,
+                                              fontWeight: FontWeight.bold,
+                                              color: Colors.orange[700],
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+              ),
+              // Map overlay for loading indicator
+              if (_currentLocation == null)
+                Positioned.fill(
+                  child: Container(
+                    color: Colors.black.withOpacity(0.5),
+                    child: const Center(
+                      child: CircularProgressIndicator(
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.green),
+                        strokeWidth: 2.5,
+                      ),
+                    ),
+                  ),
+                ),
+              // Location info overlay
+              Positioned(
+                top: 8,
+                left: 8,
+                right: 8,
+                child: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.7),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.location_on,
+                          color: Colors.green, size: 16),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          _exactAddress,
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 11),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  LatLng _getLatLngFromIncident(Incident incident) {
+    // Try to parse coordinates from incident location
+    final coords = _parseCoordinatesFromString(incident.location);
+    if (coords != null) {
+      return LatLng(coords.$1, coords.$2);
+    }
+
+    // Fallback to current location or default
+    return _currentLocation ??
+        const LatLng(24.8607, 67.0011); // Karachi coordinates
+  }
+
+  void _showIncidentDetails(Incident incident) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          'Incident Details',
+          style: TextStyle(color: Colors.red[700]),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Location: ${incident.exactAddress ?? incident.location}'),
+            const SizedBox(height: 8),
+            Text('Status: ${incident.driverStatus ?? 'assigned'}'),
+            const SizedBox(height: 8),
+            Text('Priority: ${incident.priority ?? 'High'}'),
+            const SizedBox(height: 8),
+            if (incident.patientStatus != null)
+              Text('Patient: ${incident.patientStatus}'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(context);
+              _openIncidentInMaps(incident);
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.green,
+            ),
+            child: const Text('Navigate'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMapControls() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        alignment: WrapAlignment.center,
+        children: [
+          _buildMapControlButton(
+            Icons.zoom_in,
+            'Zoom In',
+            () => _mapController.move(
+                _mapController.center, _mapController.zoom + 1),
+            Colors.green,
+          ),
+          _buildMapControlButton(
+            Icons.zoom_out,
+            'Zoom Out',
+            () => _mapController.move(
+                _mapController.center, _mapController.zoom - 1),
+            Colors.green,
+          ),
+          _buildMapControlButton(
+            Icons.my_location,
+            'My Location',
+            () {
+              if (_currentLocation != null) {
+                _mapController.move(_currentLocation!, 16.0);
+              }
+            },
+            Colors.blue,
+          ),
+          _buildMapControlButton(
+            Icons.refresh,
+            'Refresh',
+            _getCurrentLocation,
+            Colors.orange,
+          ),
+          _buildMapControlButton(
+            Icons.map_outlined,
+            'Open Maps',
+            _openInMaps,
+            Colors.purple,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMapControlButton(
+      IconData icon, String label, VoidCallback onPressed, Color color) {
+    return GestureDetector(
+      onTap: onPressed,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: color.withOpacity(0.2),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: color.withOpacity(0.4)),
+          boxShadow: [
+            BoxShadow(
+              color: color.withOpacity(0.2),
+              blurRadius: 4,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: color),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: TextStyle(
+                color: color,
+                fontSize: 8,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildQuickActions() {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -542,7 +1091,7 @@ class _DriverScreenState extends State<DriverScreen>
                   'Navigation',
                   Icons.navigation,
                   Colors.blue,
-                  () => _openNavigation(),
+                  () => _openInMaps(),
                 ),
               ),
               const SizedBox(width: 12),
@@ -728,6 +1277,7 @@ class _DriverScreenState extends State<DriverScreen>
           onStatusUpdate: (status, hospital) =>
               _updateIncidentStatus(incident, status, hospital),
           onProgressUpdate: _updateIncidentProgress,
+          onNavigate: () => _openIncidentInMaps(incident),
         );
       }).toList(),
     );
@@ -768,6 +1318,7 @@ class _DriverScreenState extends State<DriverScreen>
           isCompleted: true,
           onStatusUpdate: null,
           onProgressUpdate: _updateIncidentProgress,
+          onNavigate: () => _openIncidentInMaps(incident),
         );
       }).toList(),
     );
@@ -796,12 +1347,10 @@ class _DriverScreenState extends State<DriverScreen>
       _incidentProgress[incidentId] = progress;
     });
 
-    // Save progress to persistent storage
     if (currentDriverId != null) {
       await StatePersistenceService.saveDriverProgress(
           currentDriverId!, incidentId, progress.toMap());
 
-      // If incident is in progress, set as current incident
       if (progress.hasArrived || progress.isTransporting) {
         await StatePersistenceService.saveCurrentIncident(
             currentDriverId!, incidentId);
@@ -811,303 +1360,13 @@ class _DriverScreenState extends State<DriverScreen>
     }
   }
 
-  
-  // Add this method to show the pickup options dialog
-void _showPickupOptionsDialog(Incident incident) {
-  showDialog(
-    context: context,
-    builder: (context) => AlertDialog(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-      ),
-      title: Column(
-        children: [
-          Icon(
-            Icons.personal_injury,
-            color: Colors.red[600],
-            size: 40,
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            'Patient Pickup Status',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ],
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Text(
-            'What is the current status of the patient?',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 14,
-              color: Colors.grey,
-            ),
-          ),
-          const SizedBox(height: 20),
-          // Option 1: Patient Picked Up
-          _buildPickupOption(
-            icon: Icons.check_circle,
-            color: Colors.green,
-            title: 'Patient Picked Up',
-            subtitle: 'Patient is in the ambulance',
-            onTap: () {
-              Navigator.pop(context);
-              _updatePatientPickupStatus(incident, 'picked_up');
-            },
-          ),
-          const SizedBox(height: 12),
-          // Option 2: Taken by Someone
-          _buildPickupOption(
-            icon: Icons.people,
-            color: Colors.orange,
-            title: 'Patient Taken by Someone',
-            subtitle: 'Family or another service took the patient',
-            onTap: () {
-              Navigator.pop(context);
-              _showNotesDialog(incident, 'taken_by_someone');
-            },
-          ),
-          const SizedBox(height: 12),
-          // Option 3: Patient Expired
-          _buildPickupOption(
-            icon: Icons.warning,
-            color: Colors.red,
-            title: 'Patient Expired',
-            subtitle: 'Patient passed away at the scene',
-            onTap: () {
-              Navigator.pop(context);
-              _showNotesDialog(incident, 'expired');
-            },
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text(
-            'Cancel',
-            style: TextStyle(
-              color: Colors.grey,
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
-Widget _buildPickupOption({
-  required IconData icon,
-  required Color color,
-  required String title,
-  required String subtitle,
-  required VoidCallback onTap,
-}) {
-  return InkWell(
-    onTap: onTap,
-    borderRadius: BorderRadius.circular(12),
-    child: Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.grey[50],
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey[200]!),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: color.withOpacity(0.1),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: color, size: 24),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Colors.grey[800],
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  style: TextStyle(
-                    color: Colors.grey[600],
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Icon(
-            Icons.arrow_forward_ios,
-            color: Colors.grey[400],
-            size: 16,
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
-void _showNotesDialog(Incident incident, String pickupStatus) {
-  TextEditingController notesController = TextEditingController();
-  
-  showDialog(
-    context: context,
-    builder: (context) => AlertDialog(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-      ),
-      title: Text(
-        pickupStatus == 'taken_by_someone' 
-          ? 'Patient Taken by Someone'
-          : 'Patient Expired',
-        style: const TextStyle(
-          fontSize: 18,
-          fontWeight: FontWeight.bold,
-        ),
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            pickupStatus == 'taken_by_someone'
-              ? 'Please provide details about who took the patient:'
-              : 'Please provide any relevant details:',
-            style: TextStyle(
-              color: Colors.grey[600],
-              fontSize: 14,
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: notesController,
-            maxLines: 3,
-            decoration: InputDecoration(
-              hintText: 'Enter details...',
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text(
-            'Cancel',
-            style: TextStyle(
-              color: Colors.grey,
-            ),
-          ),
-        ),
-        ElevatedButton(
-          onPressed: () {
-            Navigator.pop(context);
-            _updatePatientPickupStatus(
-              incident, 
-              pickupStatus, 
-              notes: notesController.text.trim(),
-            );
-          },
-          style: ElevatedButton.styleFrom(
-            backgroundColor: pickupStatus == 'expired' 
-              ? Colors.red[600]
-              : Colors.orange[600],
-          ),
-          child: const Text(
-            'Submit',
-            style: TextStyle(
-              color: Colors.white,
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
-Future<void> _updatePatientPickupStatus(
-  Incident incident, 
-  String pickupStatus, 
-  {String? notes}
-) async {
-  try {
-    setState(() => _isLoading = true);
-    
-    final result = await DriverService.updatePatientPickupStatus(
-      incident.id,
-      pickupStatus,
-      notes: notes,
-    );
-    
-    if (result['success']) {
-      // Refresh data
-      await _loadDriverData();
-      
-      // Show success message
-      String message = '';
-      switch (pickupStatus) {
-        case 'picked_up':
-          message = 'Patient marked as picked up';
-          break;
-        case 'taken_by_someone':
-          message = 'Patient marked as taken by someone';
-          break;
-        case 'expired':
-          message = 'Patient marked as expired';
-          break;
-      }
-      
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(message),
-          backgroundColor: Colors.green,
-        ),
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Error: ${result['error']}'),
-          backgroundColor: Colors.red,
-        ),
-      );
-    }
-  } catch (e) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Error: $e'),
-        backgroundColor: Colors.red,
-      ),
-    );
-  } finally {
-    setState(() => _isLoading = false);
-  }
-}
-
-  void _updateIncidentStatus(Incident incident, String status, String? hospital) async {
+  void _updateIncidentStatus(
+      Incident incident, String status, String? hospital) async {
     try {
       print('🚑 Updating incident status: ${incident.id}');
       print('📊 Status: $status');
       print('🏥 Hospital: $hospital');
 
-      // FIXED: Handle null hospital parameter
       String actualHospital = hospital ?? 'Jinnah Hospital';
       String patientCondition = 'Patient being transported';
 
@@ -1116,16 +1375,16 @@ Future<void> _updatePatientPickupStatus(
       }
 
       final result = await DriverService.updateIncidentStatus(
-        incident.id, 
-        status, 
+        incident.id,
+        status,
         actualHospital,
         patientCondition,
       );
-      
+
       if (result['success']) {
-        // Refresh data
         await _loadDriverData();
-        
+        await _getCurrentLocation(); // Refresh location
+
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Status updated to ${status.replaceAll('_', ' ')}'),
@@ -1200,20 +1459,7 @@ Future<void> _updatePatientPickupStatus(
   }
 
   void _openNavigation() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Navigation'),
-        content:
-            const Text('Navigation functionality would be implemented here.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
+    _openInMaps();
   }
 
   void _contactSupport() {
@@ -1235,7 +1481,10 @@ Future<void> _updatePatientPickupStatus(
 
   void _refreshData() {
     setState(() => _isLoading = true);
-    _loadDriverData().then((_) {
+    Future.wait([
+      _loadDriverData(),
+      _getCurrentLocation(),
+    ]).then((_) {
       setState(() => _isLoading = false);
       _showSuccessSnackBar('Data refreshed successfully');
     });
@@ -1313,6 +1562,7 @@ class ModernIncidentCard extends StatefulWidget {
   final bool isCompleted;
   final Function(String, String?)? onStatusUpdate;
   final Function(String, DriverIncidentProgress)? onProgressUpdate;
+  final VoidCallback? onNavigate;
 
   const ModernIncidentCard({
     super.key,
@@ -1321,6 +1571,7 @@ class ModernIncidentCard extends StatefulWidget {
     required this.isCompleted,
     this.onStatusUpdate,
     this.onProgressUpdate,
+    this.onNavigate,
   });
 
   @override
@@ -1376,102 +1627,88 @@ class _ModernIncidentCardState extends State<ModernIncidentCard> {
   }
 
   Widget _buildIncidentImage() {
-  // Check if we have backend photos
-  if (widget.incident.photos != null && widget.incident.photos!.isNotEmpty) {
-    dynamic photo = widget.incident.photos!.first;
-    String? imageUrl;
-    String? filename;
-    
-    // Handle different photo formats
-    if (photo is Map) {
-      // Get filename or URL from photo data
-      filename = photo['filename'];
-      imageUrl = photo['url'] ?? photo['imageUrl'];
-    } else if (photo is String) {
-      // Check if it's already a URL or just a filename
-      if (photo.startsWith('http') || photo.contains('/')) {
-        imageUrl = photo;
-      } else {
-        filename = photo;
-      }
-    }
-    
-    // If we have a filename, try to construct URL
-    if (filename != null && filename.isNotEmpty) {
-      // Clean the filename
-      String cleanFilename = filename;
-      if (cleanFilename.startsWith('/')) {
-        cleanFilename = cleanFilename.substring(1);
-      }
-      
-      // Get the server IP from ApiService
-      final baseUrl = ApiService.baseUrl;
-      
-      // Try different URL patterns
-      final possibleUrls = [
-        // Pattern 1: Direct GridFS URL (most common)
-        '$baseUrl/api/upload/image/$cleanFilename',
-        // Pattern 2: Alternative URL pattern
-        '$baseUrl/api/uploads/image/$cleanFilename',
-        // Pattern 3: If filename already includes path
-        cleanFilename.startsWith('http') ? cleanFilename : null,
-      ].where((url) => url != null).cast<String>().toList();
-      
-      // Try each URL
-      for (final url in possibleUrls) {
-        try {
-          return Image.network(
-            url,
-            fit: BoxFit.cover,
-            loadingBuilder: (context, child, loadingProgress) {
-              if (loadingProgress == null) return child;
-              return Center(
-                child: CircularProgressIndicator(
-                  value: loadingProgress.expectedTotalBytes != null
-                      ? loadingProgress.cumulativeBytesLoaded /
-                          loadingProgress.expectedTotalBytes!
-                      : null,
-                ),
-              );
-            },
-            errorBuilder: (context, error, stackTrace) {
-              print('❌ Failed to load image from $url: $error');
-              return Container(); // Return empty to try next URL
-            },
-          );
-        } catch (e) {
-          continue;
+    if (widget.incident.photos != null && widget.incident.photos!.isNotEmpty) {
+      dynamic photo = widget.incident.photos!.first;
+      String? imageUrl;
+      String? filename;
+
+      if (photo is Map) {
+        filename = photo['filename'];
+        imageUrl = photo['url'] ?? photo['imageUrl'];
+      } else if (photo is String) {
+        if (photo.startsWith('http') || photo.contains('/')) {
+          imageUrl = photo;
+        } else {
+          filename = photo;
         }
       }
+
+      if (filename != null && filename.isNotEmpty) {
+        String cleanFilename = filename;
+        if (cleanFilename.startsWith('/')) {
+          cleanFilename = cleanFilename.substring(1);
+        }
+
+        final baseUrl = ApiService.baseUrl;
+
+        final possibleUrls = [
+          '$baseUrl/api/upload/image/$cleanFilename',
+          '$baseUrl/api/uploads/image/$cleanFilename',
+          cleanFilename.startsWith('http') ? cleanFilename : null,
+        ].where((url) => url != null).cast<String>().toList();
+
+        for (final url in possibleUrls) {
+          try {
+            return Image.network(
+              url,
+              fit: BoxFit.cover,
+              loadingBuilder: (context, child, loadingProgress) {
+                if (loadingProgress == null) return child;
+                return Center(
+                  child: CircularProgressIndicator(
+                    value: loadingProgress.expectedTotalBytes != null
+                        ? loadingProgress.cumulativeBytesLoaded /
+                            loadingProgress.expectedTotalBytes!
+                        : null,
+                  ),
+                );
+              },
+              errorBuilder: (context, error, stackTrace) {
+                print('❌ Failed to load image from $url: $error');
+                return Container(); // Return empty to try next URL
+              },
+            );
+          } catch (e) {
+            continue;
+          }
+        }
+      }
+
+      if (imageUrl != null && imageUrl.isNotEmpty) {
+        return Image.network(
+          imageUrl,
+          fit: BoxFit.cover,
+          loadingBuilder: (context, child, loadingProgress) {
+            if (loadingProgress == null) return child;
+            return Center(
+              child: CircularProgressIndicator(
+                value: loadingProgress.expectedTotalBytes != null
+                    ? loadingProgress.cumulativeBytesLoaded /
+                        loadingProgress.expectedTotalBytes!
+                    : null,
+              ),
+            );
+          },
+          errorBuilder: (context, error, stackTrace) {
+            print('❌ Failed to load direct image URL: $imageUrl');
+            return _buildDefaultImage();
+          },
+        );
+      }
     }
-    
-    // If we have a direct URL, use it
-    if (imageUrl != null && imageUrl.isNotEmpty) {
-      return Image.network(
-        imageUrl,
-        fit: BoxFit.cover,
-        loadingBuilder: (context, child, loadingProgress) {
-          if (loadingProgress == null) return child;
-          return Center(
-            child: CircularProgressIndicator(
-              value: loadingProgress.expectedTotalBytes != null
-                  ? loadingProgress.cumulativeBytesLoaded /
-                      loadingProgress.expectedTotalBytes!
-                  : null,
-            ),
-          );
-        },
-        errorBuilder: (context, error, stackTrace) {
-          print('❌ Failed to load direct image URL: $imageUrl');
-          return _buildDefaultImage();
-        },
-      );
-    }
+
+    return _buildDefaultImage();
   }
-  
-  // Fallback if no valid photo found
-  return _buildDefaultImage();
-}
 
   Widget _buildDefaultImage() {
     return Container(
@@ -1505,7 +1742,7 @@ class _ModernIncidentCardState extends State<ModernIncidentCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Department
+          // Department with navigate button
           Row(
             children: [
               Container(
@@ -1527,6 +1764,13 @@ class _ModernIncidentCardState extends State<ModernIncidentCard> {
                   ),
                 ),
               ),
+              if (widget.onNavigate != null)
+                IconButton(
+                  icon: Icon(Icons.navigation,
+                      color: Colors.green[700], size: 20),
+                  onPressed: widget.onNavigate,
+                  tooltip: 'Navigate to incident',
+                ),
             ],
           ),
           const SizedBox(height: 12),
@@ -1539,8 +1783,8 @@ class _ModernIncidentCardState extends State<ModernIncidentCard> {
                   color: Colors.red[50],
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: Icon(Icons.location_on,
-                    size: 16, color: Colors.red[700]),
+                child:
+                    Icon(Icons.location_on, size: 16, color: Colors.red[700]),
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -1579,71 +1823,71 @@ class _ModernIncidentCardState extends State<ModernIncidentCard> {
           ),
           const SizedBox(height: 16),
           // Actions
-          widget.isCompleted
-              ? _buildCompletedActions()
-              : _buildActiveActions(),
+          widget.isCompleted ? _buildCompletedActions() : _buildActiveActions(),
         ],
       ),
     );
   }
 
   Widget _buildActiveActions() {
-  if (widget.incident.driverStatus == 'assigned') {
-    return SizedBox(
-      width: double.infinity,
-      child: ElevatedButton.icon(
-        onPressed: () {
-          widget.onStatusUpdate?.call('arrived', null);
-        },
-        icon: const Icon(Icons.location_on),
-        label: const Text('Mark as Arrived'),
-        style: ElevatedButton.styleFrom(
-          backgroundColor: Colors.orange[600],
-          foregroundColor: Colors.white,
+    if (widget.incident.driverStatus == 'assigned') {
+      return SizedBox(
+        width: double.infinity,
+        child: ElevatedButton.icon(
+          onPressed: () {
+            widget.onStatusUpdate?.call('arrived', null);
+          },
+          icon: const Icon(Icons.location_on),
+          label: const Text('Mark as Arrived'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Colors.orange[600],
+            foregroundColor: Colors.white,
+          ),
         ),
-      ),
-    );
-  }
+      );
+    }
 
-  if (widget.incident.driverStatus == 'arrived') {
-    return Column(
-      children: [
-        // Pick Patient Button
-        SizedBox(
-          width: double.infinity,
-          child: ElevatedButton.icon(
-            onPressed: () {
-              // Show pickup options dialog
-              _showPickupOptionsDialog(context, widget.incident, widget.onStatusUpdate);
-            },
-            icon: const Icon(Icons.personal_injury),
-            label: const Text('Pick Patient'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red[600],
-              foregroundColor: Colors.white,
+    if (widget.incident.driverStatus == 'arrived') {
+      return Column(
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: () {
+                _showPickupOptionsDialog(
+                    context, widget.incident, widget.onStatusUpdate);
+              },
+              icon: const Icon(Icons.personal_injury),
+              label: const Text('Pick Patient'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red[600],
+                foregroundColor: Colors.white,
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 12),
-        _buildHospitalSelector(),
-        const SizedBox(height: 12),
-        SizedBox(
-          width: double.infinity,
-          child: ElevatedButton.icon(
-            onPressed: _selectedHospital != null ? () {
-              widget.onStatusUpdate?.call('transporting', _selectedHospital);
-            } : null,
-            icon: const Icon(Icons.local_shipping),
-            label: const Text('Start Transport'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.blue[600],
-              foregroundColor: Colors.white,
+          const SizedBox(height: 12),
+          _buildHospitalSelector(),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: _selectedHospital != null
+                  ? () {
+                      widget.onStatusUpdate
+                          ?.call('transporting', _selectedHospital);
+                    }
+                  : null,
+              icon: const Icon(Icons.local_shipping),
+              label: const Text('Start Transport'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.blue[600],
+                foregroundColor: Colors.white,
+              ),
             ),
           ),
-        ),
-      ],
-    );
-  }
+        ],
+      );
+    }
 
     if (widget.incident.driverStatus == 'transporting') {
       return SizedBox(
@@ -1712,7 +1956,7 @@ class _ModernIncidentCardState extends State<ModernIncidentCard> {
   Widget _buildHospitalSelector() {
     final hospitals = [
       'Jinnah Hospital',
-      'Aga Khan Hospital', 
+      'Aga Khan Hospital',
       'Civil Hospital',
       'Indus Hospital',
       'South City Hospital'
@@ -1757,7 +2001,8 @@ class _ModernIncidentCardState extends State<ModernIncidentCard> {
                     selectedHospital: newValue,
                   );
                 });
-                widget.onProgressUpdate?.call(widget.incident.id, _currentProgress);
+                widget.onProgressUpdate
+                    ?.call(widget.incident.id, _currentProgress);
               },
             ),
           ),
@@ -1766,104 +2011,89 @@ class _ModernIncidentCardState extends State<ModernIncidentCard> {
     );
   }
 
-  void _showPickupOptionsDialog(
-  BuildContext context, 
-  Incident incident, 
-  Function(String, String?)? onStatusUpdate
-) {
-  showDialog(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('Patient Pickup Status'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(
-            leading: const Icon(Icons.check_circle, color: Colors.green),
-            title: const Text('Patient Picked Up'),
-            subtitle: const Text('Patient is in the ambulance'),
-            onTap: () {
-              Navigator.pop(context);
-              // This will mark as picked up and continue to transporting
-              onStatusUpdate?.call('transporting', _selectedHospital);
-            },
+  void _showPickupOptionsDialog(BuildContext context, Incident incident,
+      Function(String, String?)? onStatusUpdate) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Patient Pickup Status'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.check_circle, color: Colors.green),
+              title: const Text('Patient Picked Up'),
+              subtitle: const Text('Patient is in the ambulance'),
+              onTap: () {
+                Navigator.pop(context);
+                onStatusUpdate?.call('transporting', _selectedHospital);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.people, color: Colors.orange),
+              title: const Text('Patient Taken by Someone'),
+              subtitle: const Text('Family or another service took patient'),
+              onTap: () {
+                Navigator.pop(context);
+                _showNotesDialog(context, incident, 'taken_by_someone');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.warning, color: Colors.red),
+              title: const Text('Patient Expired'),
+              subtitle: const Text('Patient passed away at scene'),
+              onTap: () {
+                Navigator.pop(context);
+                _showNotesDialog(context, incident, 'expired');
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showNotesDialog(
+      BuildContext context, Incident incident, String status) {
+    TextEditingController controller = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(status == 'taken_by_someone'
+            ? 'Patient Taken by Someone'
+            : 'Patient Expired'),
+        content: TextField(
+          controller: controller,
+          decoration: InputDecoration(
+            hintText: status == 'taken_by_someone'
+                ? 'Who took the patient?'
+                : 'Please provide details...',
           ),
-          ListTile(
-            leading: const Icon(Icons.people, color: Colors.orange),
-            title: const Text('Patient Taken by Someone'),
-            subtitle: const Text('Family or another service took patient'),
-            onTap: () {
-              Navigator.pop(context);
-              // This will mark as taken by someone and complete
-              _showNotesDialog(context, incident, 'taken_by_someone');
-            },
+          maxLines: 3,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
           ),
-          ListTile(
-            leading: const Icon(Icons.warning, color: Colors.red),
-            title: const Text('Patient Expired'),
-            subtitle: const Text('Patient passed away at scene'),
-            onTap: () {
+          TextButton(
+            onPressed: () {
               Navigator.pop(context);
-              // This will mark as expired and complete
-              _showNotesDialog(context, incident, 'expired');
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(status == 'taken_by_someone'
+                      ? 'Patient marked as taken by someone'
+                      : 'Patient marked as expired'),
+                ),
+              );
             },
+            child: const Text('Submit'),
           ),
         ],
       ),
-    ),
-  );
-}
-
-void _showNotesDialog(
-  BuildContext context, 
-  Incident incident, 
-  String status
-) {
-  TextEditingController controller = TextEditingController();
-  
-  showDialog(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(
-        status == 'taken_by_someone' 
-          ? 'Patient Taken by Someone'
-          : 'Patient Expired'
-      ),
-      content: TextField(
-        controller: controller,
-        decoration: InputDecoration(
-          hintText: status == 'taken_by_someone'
-            ? 'Who took the patient?'
-            : 'Please provide details...',
-        ),
-        maxLines: 3,
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        TextButton(
-          onPressed: () {
-            // Here you would call the API to update the status
-            // For now, just close and show a message
-            Navigator.pop(context);
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  status == 'taken_by_someone'
-                    ? 'Patient marked as taken by someone'
-                    : 'Patient marked as expired'
-                ),
-              ),
-            );
-          },
-          child: const Text('Submit'),
-        ),
-      ],
-    ),
-  );
-}
+    );
+  }
 
   String _formatDateTime(DateTime dateTime) {
     try {
