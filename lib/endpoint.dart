@@ -2,10 +2,15 @@
 
 class ApiEndpoints {
   // Base URL — change this to your actual backend URL
-  static const String baseUrl = 'https://fydp-backend-production.up.railway.app';
+  // static const String baseUrl = 'http://localhost:5000';
+  // static const String baseUrl = 'http://192.168.10.7:5000';
+  static const String baseUrl = 'http://192.168.10.7:5000';
+
+  // static const String baseUrl = 'http://172.16.0.14:5000';
+
 
   // ─── Auth ──────────────────────────────────────────────
-  static const String login = '/auth/mobile/login';
+  static const String login = '/auth/login';
   static const String register = '/auth/register';
   static const String logout = '/auth/logout';
   static const String me = '/auth/me';

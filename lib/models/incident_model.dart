@@ -363,10 +363,23 @@ class AssignedTo {
   });
 
   factory AssignedTo.fromJson(Map<String, dynamic> json) {
+    String driverId = '';
+    String driverName = json['driverName']?.toString() ?? 'Unknown';
+
+    final rawDriver = json['driver'];
+    if (rawDriver is String) {
+      driverId = rawDriver;
+    } else if (rawDriver is Map) {
+      driverId = rawDriver['_id']?.toString() ?? '';
+      if (driverName == 'Unknown' || driverName.isEmpty) {
+        driverName = rawDriver['name']?.toString() ?? 'Unknown';
+      }
+    }
+
     return AssignedTo(
-      department: json['department'] ?? 'Not assigned',
-      driver: json['driver'] ?? '',
-      driverName: json['driverName'] ?? 'Unknown',
+      department: json['department']?.toString() ?? 'Not assigned',
+      driver: driverId,
+      driverName: driverName,
       assignedAt: json['assignedAt'] != null
           ? DateTime.tryParse(json['assignedAt'].toString()) ?? DateTime.now()
           : DateTime.now(),
@@ -374,13 +387,12 @@ class AssignedTo {
   }
 
   Map<String, dynamic> toJson() => {
-        'department': department,
-        'driver': driver,
-        'driverName': driverName,
-        'assignedAt': assignedAt.toIso8601String(),
-      };
+    'department': department,
+    'driver': driver,
+    'driverName': driverName,
+    'assignedAt': assignedAt.toIso8601String(),
+  };
 }
-
 // ─── PatientStatus ────────────────────────────────────────────────────────────
 
 class PatientStatus {
@@ -502,7 +514,6 @@ class IncidentResponse {
       data: incidents,
     );
   }
-
   /// Searches a map for the first List value, checking known keys first.
   static List<dynamic>? _findList(Map<String, dynamic> map) {
     for (final key in ['incidents', 'data', 'results', 'items', 'cases', 'records']) {
@@ -527,7 +538,7 @@ class IncidentResponse {
           Map<String, dynamic>.from(json['pagination'] as Map));
     }
     final inner = json['data'];
-    if (inner is Map && (inner as Map)['pagination'] is Map) {
+    if (inner is Map && (inner)['pagination'] is Map) {
       return Pagination.fromJson(
           Map<String, dynamic>.from((inner)['pagination'] as Map));
     }

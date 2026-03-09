@@ -28,7 +28,7 @@ class AuthService {
     final cleanedEmail = email.trim().toLowerCase();
     
     // Try mobile login endpoint first
-    final response = await ApiService.post('/auth/mobile/login', {
+    final response = await ApiService.post('/auth/login', {
       'email': cleanedEmail,
       'password': password,
     });

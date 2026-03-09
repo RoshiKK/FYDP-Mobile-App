@@ -2,65 +2,36 @@
 import 'api_service.dart';
 
 class AdminService {
-  static Future<Map<String, dynamic>> approveIncident(
-  String incidentId, {
-  required String department, // Make department required
-}) async {
+  static Future<Map<String, dynamic>> approveIncident(String incidentId) async {
   try {
-    final data = <String, dynamic>{
-      'department': department, // Always send department
-    };
-    
     final response = await ApiService.put(
       '/incidents/$incidentId/approve',
-      data,
+      {},
     );
-    
-    print('✅ AdminService: Approve incident response - ${response['success']}');
-    if (response['success'] == true) {
-      final responseData = response['data'];
-      if (responseData != null && responseData is Map) {
-        final assignedTo = responseData['assignedTo'] as Map<String, dynamic>?;
-        print('📋 Assigned department: ${assignedTo?['department']}');
-      }
-    }
-    
     return response;
   } catch (e) {
-    print('❌ AdminService: Error approving incident - $e');
-    return {
-      'success': false,
-      'error': 'Failed to approve incident: $e',
-    };
+    return {'success': false, 'error': e.toString()};
   }
 }
-
   static Future<Map<String, dynamic>> getAdminDashboard() async {
-    try {
-      final response = await ApiService.get('/admin/dashboard');
-      
-      print('📊 AdminDashboard response: ${response['success']}');
-      if (response['success'] == true) {
-        print('✅ Admin dashboard data loaded successfully');
-        final data = response['data'];
-        if (data != null) {
-          print('📈 Overview stats: ${data['overview']}');
-          print('📝 Recent incidents: ${data['recentIncidents']?.length ?? 0}');
-        }
-      } else {
-        print('❌ Failed to load admin dashboard: ${response['error']}');
-      }
-      
+  try {
+    final response = await ApiService.get('/admin/dashboard');
+    
+    // 🔍 Log the FULL raw response so we can see its structure
+    print('📊 AdminDashboard RAW response keys: ${response.keys.toList()}');
+    print('📊 AdminDashboard data: ${response['data']}');
+    
+    if (response['success'] == true) {
+      final data = response['data'];
+      print('📊 Data keys: ${data?.keys?.toList()}');
       return response;
-    } catch (e) {
-      print('💥 Error getting admin dashboard: $e');
-      return {
-        'success': false,
-        'error': 'Failed to load admin dashboard: $e',
-      };
     }
+    return response;
+  } catch (e) {
+    print('💥 Error getting admin dashboard: $e');
+    return {'success': false, 'error': '$e'};
   }
-
+}
   static Future<Map<String, dynamic>> rejectIncident(
     String incidentId, 
     String reason,

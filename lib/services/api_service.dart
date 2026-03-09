@@ -9,7 +9,13 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'network_service.dart';
 
 class ApiService {
-  static String _baseUrl = 'https://fydp-backend-production.up.railway.app';
+  // static String _baseUrl = 'http://10.0.2.2:5000';
+  // static String _baseUrl = 'http://192.168.10.7:5000';
+  static String _baseUrl = 'http://192.168.10.7:5000';
+
+  // static String _baseUrl = 'http://172.16.0.14:5000';
+
+
   static const String _storageKey = 'api_base_url';
   
   static Map<String, String> headers = {
@@ -322,7 +328,7 @@ static Future<Map<String, dynamic>> postMultipart(String endpoint, Map<String, d
           final file = value[i];
           request.files.add(
             http.MultipartFile(
-              '$key[$i]', // Format: photos[0], photos[1], etc.
+              key, // Format: photos[0], photos[1], etc.
               file.readAsBytes().asStream(),
               file.lengthSync(),
               filename: file.path.split('/').last,

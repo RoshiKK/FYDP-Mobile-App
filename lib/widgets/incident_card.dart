@@ -228,45 +228,55 @@ class _IncidentCardState extends State<IncidentCard>
   }
 
   Widget _buildIncidentImage() {
-    // Check if we have photos
-    if (widget.incident.photos.isNotEmpty) {
-      final photo = widget.incident.photos.first;
-      
-      if (photo.url.isNotEmpty) {
-        print('🖼️ Image URL for ${widget.incident.id}: ${photo.url}');
-        
-        return Image.network(
-          photo.url,
-          fit: BoxFit.cover,
-          loadingBuilder: (context, child, loadingProgress) {
-            if (loadingProgress == null) {
-              return child;
-            }
-            return Container(
-              color: backgroundGrey,
-              child: Center(
-                child: CircularProgressIndicator(
-                  value: loadingProgress.expectedTotalBytes != null
-                      ? loadingProgress.cumulativeBytesLoaded /
-                          loadingProgress.expectedTotalBytes!
-                      : null,
-                  color: primaryRed,
-                  strokeWidth: 2,
-                ),
-              ),
-            );
-          },
-          errorBuilder: (context, error, stackTrace) {
-            print('❌ Image load error for ${widget.incident.id}: $error');
-            return _buildDefaultImage();
-          },
-        );
-      }
-    }
+  if (widget.incident.photos.isNotEmpty) {
+    final photo = widget.incident.photos.first;
+
+    // Build full URL — handle relative URLs from backend
+    String imageUrl = photo.url.isNotEmpty ? photo.url : '';
     
-    print('📸 No valid photos found for incident ${widget.incident.id}');
-    return _buildDefaultImage();
+    // If url is empty but filename exists, build from filename
+    if (imageUrl.isEmpty && photo.filename.isNotEmpty) {
+      imageUrl = '/api/upload/image/${photo.filename}';
+    }
+
+    // 👇 KEY FIX: prepend base URL if it's a relative path
+    if (imageUrl.isNotEmpty && !imageUrl.startsWith('http')) {
+      imageUrl = 'http://192.168.10.7:5000$imageUrl';
+    }
+
+    if (imageUrl.isNotEmpty) {
+      print('🖼️ Loading image: $imageUrl');
+
+      return Image.network(
+        imageUrl,
+        fit: BoxFit.cover,
+        loadingBuilder: (context, child, loadingProgress) {
+          if (loadingProgress == null) return child;
+          return Container(
+            color: backgroundGrey,
+            child: Center(
+              child: CircularProgressIndicator(
+                value: loadingProgress.expectedTotalBytes != null
+                    ? loadingProgress.cumulativeBytesLoaded /
+                        loadingProgress.expectedTotalBytes!
+                    : null,
+                color: primaryRed,
+                strokeWidth: 2,
+              ),
+            ),
+          );
+        },
+        errorBuilder: (context, error, stackTrace) {
+          print('❌ Image load error: $error | URL: $imageUrl');
+          return _buildDefaultImage();
+        },
+      );
+    }
   }
+
+  print('📸 No valid photos found for incident ${widget.incident.id}');
+  return _buildDefaultImage();
+}
 
   Widget _buildDefaultImage() {
     return Container(
@@ -484,83 +494,53 @@ class _IncidentCardState extends State<IncidentCard>
   }
 
   Widget _buildActionButtons() {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: successGreen,
-                    foregroundColor: white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    elevation: 0,
-                  ),
-                  icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
-                  label: const Text(
-                    'Approve',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  onPressed: widget.onApprove,
-                ),
+  return Container(
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+    child: Row(
+      children: [
+        Expanded(
+          child: ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: successGreen,
+              foregroundColor: white,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: primaryRed,
-                    foregroundColor: white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    elevation: 0,
-                  ),
-                  icon: const Icon(Icons.cancel_outlined, size: 18),
-                  label: const Text(
-                    'Reject',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  onPressed: widget.onReject,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                side: BorderSide(color: primaryRed.withOpacity(0.5)),
-              ),
-              icon: Icon(
-                Icons.assignment_turned_in_rounded,
-                size: 18,
-                color: primaryRed,
-              ),
-              label: Text(
-                'Assign to Department',
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  color: primaryRed,
-                ),
-              ),
-              onPressed: widget.onAssignDepartment,
+              elevation: 0,
             ),
+            icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
+            label: const Text(
+              'Approve',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            onPressed: widget.onApprove,
           ),
-        ],
-      ),
-    );
-  }
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryRed,
+              foregroundColor: white,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              elevation: 0,
+            ),
+            icon: const Icon(Icons.cancel_outlined, size: 18),
+            label: const Text(
+              'Reject',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            onPressed: widget.onReject,
+          ),
+        ),
+      ],
+    ),
+  );
+}
 
   Widget _buildInfoRow(IconData icon, String text, Color iconColor) {
     return Row(

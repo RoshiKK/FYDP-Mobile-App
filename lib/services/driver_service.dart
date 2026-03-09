@@ -1,4 +1,5 @@
 import 'package:incident_reporting_app/services/auth_service.dart';
+import 'package:incident_reporting_app/services/socket_service.dart';
 
 import 'api_service.dart';
 
@@ -85,31 +86,35 @@ static Future<Map<String, dynamic>> getDriverWorkflowDashboard() async {
   }
 
   static Future<Map<String, dynamic>> getMyAssignedIncidents() async {
-    try {
-      final response = await ApiService.get('/incidents/driver/my-incidents');
+  try {
+    // This endpoint should return all incidents assigned to this driver
+    final response = await ApiService.get('/incidents/driver/my-incidents');
+    
+    if (response['success'] == true) {
+      List<dynamic> incidentsList = [];
       
-      if (response['success'] == true) {
-        List<dynamic> incidentsList = [];
-        
-        if (response['data'] is List) {
-          incidentsList = response['data'];
-        } else if (response['data'] is Map && response['data']['data'] is List) {
-          incidentsList = response['data']['data'];
-        }
-        
-        return {
-          'success': true,
-          'data': incidentsList,
-        };
+      if (response['data'] is List) {
+        incidentsList = response['data'];
+      } else if (response['data'] is Map && response['data']['data'] is List) {
+        incidentsList = response['data']['data'];
       }
-      return response;
-    } catch (e) {
+      
+      print('📊 Driver incidents loaded: ${incidentsList.length}');
+      
       return {
-        'success': false,
-        'error': 'Failed to load driver incidents: $e',
+        'success': true,
+        'data': incidentsList,
       };
     }
+    return response;
+  } catch (e) {
+    print('❌ Error in getMyAssignedIncidents: $e');
+    return {
+      'success': false,
+      'error': 'Failed to load driver incidents: $e',
+    };
   }
+}
   static Future<Map<String, dynamic>> updateIncidentStatus(
     String incidentId, 
     String status, 
@@ -144,6 +149,49 @@ static Future<Map<String, dynamic>> getDriverWorkflowDashboard() async {
       };
     }
   }
+  
+
+  // Add to DriverService class
+static Future<Map<String, dynamic>> acceptIncident(String incidentId) async {
+  try {
+    final response = await ApiService.put(
+      '/incidents/$incidentId/accept',
+      {},
+    );
+    
+    if (response['success'] == true) {
+      // Emit socket event to confirm acceptance
+      SocketService.emitDriverResponse(incidentId, 'accept');
+      return {'success': true, 'data': response['data']};
+    }
+    
+    return {'success': false, 'error': response['message'] ?? 'Failed to accept incident'};
+  } catch (e) {
+    print('Error accepting incident: $e');
+    return {'success': false, 'error': e.toString()};
+  }
+}
+
+static Future<Map<String, dynamic>> rejectIncident(
+    String incidentId, String reason) async {
+  try {
+    final response = await ApiService.put(
+      '/incidents/$incidentId/reject-driver',
+      {'reason': reason},
+    );
+    
+    if (response['success'] == true) {
+      // Emit socket event to notify department of rejection
+      SocketService.emitDriverResponse(incidentId, 'reject');
+      return {'success': true, 'data': response['data']};
+    }
+    
+    return {'success': false, 'error': response['message'] ?? 'Failed to reject incident'};
+  } catch (e) {
+    print('Error rejecting incident: $e');
+    return {'success': false, 'error': e.toString()};
+  }
+}
 static Future<Map<String, dynamic>> updateDriverStatus(
     String incidentId, 
     String status, 

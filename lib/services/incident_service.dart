@@ -579,8 +579,8 @@ class IncidentService {
         'description': data['description'] ?? '',
         'category': data['category'] ?? 'Accident',
         'priority': data['priority'] ?? 'medium',
-        'location': json.encode(data['location'] ?? {}), // Encode location as JSON string
-      };
+      'location': json.encode(data['location'] ?? {}), // ✅ Keep encoding — multipart requires strings
+    };
       
       print('📤 Sending multipart request with ${photos.length} photos');
       print('📝 Form data: ${formData.keys}');

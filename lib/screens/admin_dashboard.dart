@@ -1,15 +1,120 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:incident_reporting_app/models/incident_model.dart';
-import 'package:incident_reporting_app/services/incident_service.dart';
 import 'package:incident_reporting_app/widgets/incident_card.dart';
 import 'package:shimmer/shimmer.dart';
-import 'package:lottie/lottie.dart';
 import 'package:incident_reporting_app/constants/route_names.dart';
 import 'package:incident_reporting_app/services/navigation_service.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:incident_reporting_app/services/admin_service.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:intl/intl.dart';
+import 'package:incident_reporting_app/services/socket_service.dart';
 
+// ─── Theme Constants (Unified Red & White — same as CitizenDashboard) ─────────
+const Color primaryRed = Color(0xFFC62828);
+const Color primaryRedLight = Color(0xFFFFEBEE);
+const Color white = Colors.white;
+const Color backgroundGrey = Color(0xFFF5F5F5);
+const Color textDark = Color(0xFF212121);
+const Color textMedium = Color(0xFF757575);
+const Color textLight = Color(0xFF9E9E9E);
+const Color borderLight = Color(0xFFEEEEEE);
+const Color successGreen = Color(0xFF2E7D32);
+const Color warningOrange = Color(0xFFE65100);
+
+// ─── Mock Driver Data Model ─────────────────────────────────────────────────
+class DriverLocation {
+  final String id;
+  final String name;
+  final String department; // 'Edhi Foundation', 'Chippa Ambulance', 'Aman Foundation'
+  final LatLng location;
+  final String status; // 'available', 'busy', 'offline'
+  final String? assignedIncidentId;
+
+  const DriverLocation({
+    required this.id,
+    required this.name,
+    required this.department,
+    required this.location,
+    required this.status,
+    this.assignedIncidentId,
+  });
+}
+
+// Org colors
+Color _orgColor(String dept) {
+  switch (dept.toLowerCase()) {
+    case 'edhi foundation':
+      return const Color(0xFF1565C0); // Blue
+    case 'chippa ambulance':
+      return const Color(0xFF2E7D32); // Green
+    case 'aman foundation':
+      return const Color(0xFF6A1B9A); // Purple
+    default:
+      return const Color(0xFFC62828); // Red
+  }
+}
+
+IconData _orgIcon(String dept) {
+  switch (dept.toLowerCase()) {
+    case 'edhi foundation':
+      return Icons.local_hospital_rounded;
+    case 'chippa ambulance':
+      return Icons.emergency_rounded;
+    case 'aman foundation':
+      return Icons.medical_services_rounded;
+    default:
+      return Icons.directions_car_rounded;
+  }
+}
+
+// ─── Mock drivers (replace with real API data) ──────────────────────────────
+final List<DriverLocation> _mockDrivers = [
+  DriverLocation(
+    id: 'd1',
+    name: 'Ahmed Khan',
+    department: 'Edhi Foundation',
+    location: const LatLng(24.8607, 67.0011),
+    status: 'available',
+  ),
+  DriverLocation(
+    id: 'd2',
+    name: 'Bilal Raza',
+    department: 'Edhi Foundation',
+    location: const LatLng(24.8750, 67.0200),
+    status: 'busy',
+    assignedIncidentId: 'INC001',
+  ),
+  DriverLocation(
+    id: 'd3',
+    name: 'Farhan Ali',
+    department: 'Chippa Ambulance',
+    location: const LatLng(24.8450, 67.0300),
+    status: 'available',
+  ),
+  DriverLocation(
+    id: 'd4',
+    name: 'Usman Tariq',
+    department: 'Chippa Ambulance',
+    location: const LatLng(24.8900, 67.0150),
+    status: 'busy',
+    assignedIncidentId: 'INC002',
+  ),
+  DriverLocation(
+    id: 'd5',
+    name: 'Kamran Shah',
+    department: 'Aman Foundation',
+    location: const LatLng(24.8300, 66.9900),
+    status: 'available',
+  ),
+];
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//  ADMIN DASHBOARD
+// ═══════════════════════════════════════════════════════════════════════════════
 class AdminDashboard extends StatefulWidget {
   const AdminDashboard({super.key});
 
@@ -19,27 +124,33 @@ class AdminDashboard extends StatefulWidget {
 
 class _AdminDashboardState extends State<AdminDashboard>
     with TickerProviderStateMixin {
-  late AnimationController _refreshController;
   late AnimationController _pulseController;
-
+  late AnimationController _animController;
+  Animation<double> _fadeAnim = const AlwaysStoppedAnimation<double>(1.0);
+Timer? _alertPollTimer;
+int _lastKnownPendingCount = 0;
+bool _showNewIncidentBanner = false;
+Incident? _latestNewIncident;
   bool _isLoading = true;
-  int _selectedTabIndex = 0;
   String _searchQuery = '';
   String _selectedFilter = 'all';
   List<String> _selectedIncidents = [];
+  String _selectedTab = 'pending'; // 'pending' | 'processed' | 'map'
 
-  // Real data from backend
+  // Map
+  late MapController _mapController;
+  DriverLocation? _selectedDriver;
+  static const LatLng _karachiCenter = LatLng(24.8607, 67.0011);
+
+  // Data
   List<Incident> pendingIncidents = [];
   List<Incident> processedIncidents = [];
   List<Incident> allIncidents = [];
   Map<String, dynamic> dashboardStats = {};
-  Map<String, dynamic> adminDashboardData = {};
-  Map<String, dynamic> systemAnalytics = {};
   List<dynamic> userStats = [];
-  List<dynamic> categoryStats = [];
   List<dynamic> departmentStats = [];
 
-  // Computed getters for statistics
+  // Computed getters
   int get totalReports => dashboardStats['totalIncidents'] ?? 0;
   int get pendingReview => dashboardStats['pendingIncidents'] ?? 0;
   int get approvedReports => dashboardStats['approvedIncidents'] ?? 0;
@@ -53,370 +164,678 @@ class _AdminDashboardState extends State<AdminDashboard>
   @override
   void initState() {
     super.initState();
-    _refreshController = AnimationController(
-      duration: const Duration(milliseconds: 1000),
-      vsync: this,
-    );
+    SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+      statusBarColor: primaryRed,
+      statusBarIconBrightness: Brightness.light,
+    ));
+
     _pulseController = AnimationController(
       duration: const Duration(seconds: 2),
       vsync: this,
     )..repeat();
 
+    _animController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    );
+    _fadeAnim =
+        CurvedAnimation(parent: _animController, curve: Curves.easeOutQuint);
+    _animController.forward(); // start immediately so cards are visible on first build
+
+    _mapController = MapController();
     _loadDashboardData();
-  }
+    _startAlertPolling();
+    SocketService.initialize();
+      _initSocketListeners();
 
-  Future<void> _loadDashboardData() async {
-    setState(() => _isLoading = true);
-
-    try {
-      // Load admin dashboard data
-      final dashboardResult = await AdminService.getAdminDashboard();
-
-      if (dashboardResult['success']) {
-        final data = dashboardResult['data'];
-        print('📊 Dashboard data received: $data');
-
-        setState(() {
-          adminDashboardData = data;
-          dashboardStats = data['overview'] ?? {};
-          userStats = data['userStats'] ?? [];
-          categoryStats = data['categoryStats'] ?? [];
-          departmentStats = data['departmentStats'] ?? [];
-
-          // Process recent incidents
-          if (data['recentIncidents'] != null) {
-            final recentIncidents = (data['recentIncidents'] as List)
-                .map((item) => Incident.fromJson(item))
-                .toList();
-
-            // Separate pending and processed incidents
-            pendingIncidents = recentIncidents
-                .where((incident) => incident.status == 'pending')
-                .toList();
-            processedIncidents = recentIncidents
-                .where((incident) => incident.status != 'pending')
-                .toList();
-            allIncidents = recentIncidents;
-
-            print(
-                '📝 Incidents loaded - Pending: ${pendingIncidents.length}, Processed: ${processedIncidents.length}');
-          }
-        });
-      } else {
-        print('❌ Failed to load dashboard: ${dashboardResult['error']}');
-      }
-
-      // Also load incidents separately for the incidents list
-      await _loadIncidentsWithFilters();
-    } catch (e) {
-      print('💥 Error loading admin dashboard data: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error loading data: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
-    }
-  }
-
-  Future<void> _loadIncidentsWithFilters() async {
-    try {
-      print(
-          '🔍 Loading incidents with filters - Status: $_selectedFilter, Search: $_searchQuery');
-
-      final result = await AdminService.getAdminIncidents(
-        status: _selectedFilter == 'all' ? null : _selectedFilter,
-        search: _searchQuery.isNotEmpty ? _searchQuery : null,
-      );
-
-      if (result['success']) {
-        final responseData = result['data'];
-        final incidents = (responseData['data'] as List)
-            .map((item) => Incident.fromJson(item))
-            .toList();
-
-        print('✅ Loaded ${incidents.length} incidents from API');
-
-        setState(() {
-          // Update all incidents lists
-          pendingIncidents = incidents
-              .where((incident) => incident.status == 'pending')
-              .toList();
-          processedIncidents = incidents
-              .where((incident) => incident.status != 'pending')
-              .toList();
-          allIncidents = incidents;
-        });
-      } else {
-        print('❌ Failed to load incidents: ${result['error']}');
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to load incidents: ${result['error']}'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    } catch (e) {
-      print('💥 Error loading filtered incidents: $e');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Error loading incidents: $e'),
-          backgroundColor: Colors.red,
-        ),
-      );
-    }
   }
 
   @override
   void dispose() {
-    _refreshController.dispose();
     _pulseController.dispose();
+    _animController.dispose();
+    _mapController.dispose();
+    _alertPollTimer?.cancel();
+      SocketService.removeAdminListeners(); // 👈 ADD THIS
     super.dispose();
   }
 
+
+void _initSocketListeners() {
+SocketService.joinAdminOnConnect('admin');
+
+  SocketService.onNewIncident((data) {
+    try {
+      final incident = Incident.fromJson(data);
+      if (mounted) {
+        setState(() {
+          pendingIncidents.insert(0, incident);
+          allIncidents.insert(0, incident);
+          _showNewIncidentBanner = true;
+          _latestNewIncident = incident;
+        });
+        HapticFeedback.heavyImpact(); // vibrate phone
+        Future.delayed(const Duration(seconds: 8), () {
+          if (mounted) setState(() => _showNewIncidentBanner = false);
+        });
+      }
+    } catch (e) {
+      print('⚠️ Socket incident parse error: $e');
+    }
+  });
+
+  SocketService.onIncidentUpdated((_) {
+    if (mounted) _loadDashboardData(); // refresh on any update
+  });
+}
+  Future<void> _loadDashboardData() async {
+  setState(() => _isLoading = true);
+  try {
+    final dashboardResult = await AdminService.getAdminDashboard();
+    
+    print('🔍 Full dashboard result: $dashboardResult');
+    
+    if (dashboardResult['success'] == true) {
+      final raw = dashboardResult['data'];
+      
+      // Backend may nest under 'data' or return flat
+      final data = (raw is Map && raw.containsKey('data'))
+          ? raw['data']
+          : raw;
+      
+      print('🔍 Parsed data keys: ${data?.keys?.toList()}');
+      
+      setState(() {
+        // Try multiple possible key names the backend might use
+        dashboardStats = data?['overview'] ??
+            data?['stats'] ??
+            data?['summary'] ??
+            {
+              // Build stats from whatever fields exist
+              'totalIncidents': data?['totalIncidents'] ?? 0,
+              'pendingIncidents': data?['pendingIncidents'] ?? 0,
+              'approvedIncidents': data?['approvedIncidents'] ?? 0,
+              'completedIncidents': data?['completedIncidents'] ?? 0,
+            };
+
+        print('📊 dashboardStats resolved: $dashboardStats');
+
+        // Parse recent incidents safely
+        final recentRaw = data?['recentIncidents'] ??
+            data?['incidents'] ??
+            data?['data'] ??
+            [];
+
+        if (recentRaw is List && recentRaw.isNotEmpty) {
+          final list = recentRaw
+              .map((i) {
+                try {
+                  return Incident.fromJson(Map<String, dynamic>.from(i));
+                } catch (e) {
+                  print('⚠️ Failed to parse incident: $e');
+                  print('⚠️ Incident data: $i');
+                  return null;
+                }
+              })
+              .whereType<Incident>()
+              .toList();
+
+          pendingIncidents = list.where((i) => i.status == 'pending').toList();
+          processedIncidents = list.where((i) => i.status != 'pending').toList();
+          allIncidents = list;
+        }
+      });
+    }
+
+    // Always load incidents from the dedicated endpoint
+    await _loadIncidentsWithFilters();
+
+  } catch (e, stack) {
+    print('💥 _loadDashboardData error: $e');
+    print('   $stack');
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error: $e'), backgroundColor: primaryRed),
+      );
+    }
+  } finally {
+    if (mounted) {
+      setState(() => _isLoading = false);
+      _animController.forward(from: 0);
+    }
+  }
+}
+
+
+void _startAlertPolling() {
+  // Poll every 30 seconds for new incidents
+  _alertPollTimer = Timer.periodic(const Duration(seconds: 30), (_) async {
+    await _checkForNewIncidents();
+  });
+}
+
+Future<void> _checkForNewIncidents() async {
+  try {
+    final result = await AdminService.getAdminIncidents(status: 'pending');
+    if (result['success'] == true) {
+      final outer = result['data'];
+      List<dynamic> rawList = [];
+      if (outer is Map) {
+        final inner = outer['data'] ?? outer['incidents'] ?? outer['docs'] ?? outer;
+        rawList = inner is List ? inner : [];
+      } else if (outer is List) {
+        rawList = outer;
+      }
+
+      final newCount = rawList.length;
+      if (newCount > _lastKnownPendingCount && _lastKnownPendingCount > 0) {
+        // New incident arrived
+        final newIncident = rawList.isNotEmpty
+            ? Incident.fromJson(Map<String, dynamic>.from(rawList.first))
+            : null;
+
+        if (mounted) {
+          setState(() {
+            _showNewIncidentBanner = true;
+            _latestNewIncident = newIncident;
+          });
+
+          // Auto-hide banner after 8 seconds
+          Future.delayed(const Duration(seconds: 8), () {
+            if (mounted) setState(() => _showNewIncidentBanner = false);
+          });
+        }
+      }
+      _lastKnownPendingCount = newCount;
+    }
+  } catch (e) {
+    print('⚠️ Alert poll error: $e');
+  }
+}
+  Future<void> _loadIncidentsWithFilters() async {
+  try {
+    final result = await AdminService.getAdminIncidents(
+      status: _selectedFilter == 'all' ? null : _selectedFilter,
+      search: _searchQuery.isNotEmpty ? _searchQuery : null,
+    );
+
+    print('🔍 getAdminIncidents raw: ${result.keys.toList()}');
+    print('🔍 result[data] type: ${result['data'].runtimeType}');
+
+    if (result['success'] == true) {
+      // Unwrap nested data — handle all possible structures
+      final outer = result['data'];
+      List<dynamic> rawList = [];
+
+      if (outer is List) {
+        rawList = outer;
+      } else if (outer is Map) {
+        // Try common nesting patterns
+        final inner = outer['data'] ?? outer['incidents'] ?? outer['docs'] ?? outer;
+        if (inner is List) {
+          rawList = inner;
+        } else if (inner is Map) {
+          rawList = inner['data'] ?? inner['docs'] ?? [];
+        }
+      }
+
+      print('📋 Raw incidents count: ${rawList.length}');
+
+      final incidents = rawList
+          .map((item) {
+            try {
+              return Incident.fromJson(Map<String, dynamic>.from(item as Map));
+            } catch (e) {
+              print('⚠️ Skipping malformed incident: $e');
+              print('   Data: $item');
+              return null;
+            }
+          })
+          .whereType<Incident>()
+          .toList();
+
+      print('✅ Parsed ${incidents.length} incidents');
+
+      if (mounted) {
+        setState(() {
+          pendingIncidents = incidents.where((i) => i.status == 'pending').toList();
+          processedIncidents = incidents.where((i) => i.status != 'pending').toList();
+          allIncidents = incidents;
+        });
+      }
+    }
+  } catch (e, stack) {
+    print('💥 Error loading incidents: $e');
+    print('   $stack');
+  }
+}
+  // ─── BUILD ────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        backgroundColor: Colors.grey[50],
-        appBar: _buildAppBar(context),
-        body: _isLoading ? _buildShimmerLoading() : _buildBody(),
-        floatingActionButton: _buildFloatingActionButton(),
+    return Scaffold(
+      backgroundColor: backgroundGrey,
+      body: RefreshIndicator(
+        color: primaryRed,
+        backgroundColor: white,
+        onRefresh: _loadDashboardData,
+        child: CustomScrollView(
+          physics: const BouncingScrollPhysics(
+            decelerationRate: ScrollDecelerationRate.fast,
+          ),
+          slivers: [
+            _buildAppBar(),
+            if (_showNewIncidentBanner && _latestNewIncident != null)
+  SliverToBoxAdapter(child: _buildNewIncidentBanner(_latestNewIncident!)),
+            SliverToBoxAdapter(child: _buildAdminGreeting()),
+            SliverToBoxAdapter(child: _buildMetricsCards()),
+            SliverToBoxAdapter(child: _buildQuickActions()),
+            SliverToBoxAdapter(child: _buildSearchFilterBar()),
+            SliverToBoxAdapter(child: _buildTabSelector()),
+            if (_isLoading)
+              const SliverFillRemaining(
+                child: Center(
+                    child: CircularProgressIndicator(color: primaryRed)),
+              )
+            else
+              SliverToBoxAdapter(child: _buildTabContent()),
+            const SliverToBoxAdapter(child: SizedBox(height: 100)),
+          ],
+        ),
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: _loadDashboardData,
+        backgroundColor: primaryRed,
+        child: const Icon(Icons.refresh_rounded, color: white),
       ),
     );
   }
 
-  PreferredSizeWidget _buildAppBar(BuildContext context) {
-    return AppBar(
+  // ─── SliverAppBar (same pattern as CitizenDashboard) ─────────────────────
+  SliverAppBar _buildAppBar() {
+    return SliverAppBar(
+      pinned: true,
+      expandedHeight: 60,
+      backgroundColor: primaryRed,
       elevation: 0,
-      backgroundColor: Colors.white,
-      leading: IconButton(
-        icon: const Icon(Icons.arrow_back, color: Colors.black87),
-        onPressed: () =>
-            NavigationService.navigateWithReplacement(RouteNames.roleSelection),
-      ),
-      title: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      automaticallyImplyLeading: false,
+      title: Row(
         children: [
-          const Text(
-            'Admin Control Center',
-            style: TextStyle(
-              color: Colors.black87,
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          Text(
-            'Incident Management System',
-            style: TextStyle(
-              color: Colors.grey[600],
-              fontSize: 12,
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        // Bulk selection indicator
-        if (_selectedIncidents.isNotEmpty)
-          Container(
-            margin: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: Colors.blue[50],
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: Colors.blue),
-            ),
-            child: Text(
-              '${_selectedIncidents.length} selected',
-              style: TextStyle(
-                color: Colors.blue[800],
-                fontWeight: FontWeight.bold,
-                fontSize: 12,
-              ),
-            ),
-          ),
-        Stack(
-          children: [
-            IconButton(
-              icon: const Icon(Icons.notifications, color: Colors.black87),
-              onPressed: () => _showNotificationsDialog(context),
-            ),
-            if (pendingReview > 0)
-              Positioned(
-                right: 8,
-                top: 8,
-                child: Container(
-                  padding: const EdgeInsets.all(2),
+          GestureDetector(
+            onTap: () => NavigationService.navigateWithReplacement(
+                RouteNames.roleSelection),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
                   decoration: BoxDecoration(
-                    color: Colors.red,
-                    borderRadius: BorderRadius.circular(10),
+                    color: white,
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                          color: Colors.black.withOpacity(0.1),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2))
+                    ],
                   ),
-                  constraints: const BoxConstraints(
-                    minWidth: 16,
-                    minHeight: 16,
-                  ),
-                  child: Text(
-                    '$pendingReview',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                    ),
-                    textAlign: TextAlign.center,
+                  child: const Center(
+                    child: Icon(Icons.admin_panel_settings_rounded,
+                        color: primaryRed, size: 22),
                   ),
                 ),
-              ),
-          ],
-        ),
-        PopupMenuButton<String>(
-          icon: const Icon(Icons.more_vert, color: Colors.black87),
-          onSelected: (value) => _handleMenuSelection(value),
-          itemBuilder: (context) => [
-            const PopupMenuItem(
-              value: 'analytics',
-              child: Row(
-                children: [
-                  Icon(Icons.analytics, size: 20),
-                  SizedBox(width: 8),
-                  Text('View Analytics'),
-                ],
-              ),
-            ),
-            const PopupMenuItem(
-              value: 'export',
-              child: Row(
-                children: [
-                  Icon(Icons.download, size: 20),
-                  SizedBox(width: 8),
-                  Text('Export Data'),
-                ],
-              ),
-            ),
-            const PopupMenuItem(
-              value: 'settings',
-              child: Row(
-                children: [
-                  Icon(Icons.settings, size: 20),
-                  SizedBox(width: 8),
-                  Text('System Settings'),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ],
-      bottom: TabBar(
-        onTap: (index) => setState(() => _selectedTabIndex = index),
-        labelColor: Colors.red[600],
-        unselectedLabelColor: Colors.grey[600],
-        indicatorColor: Colors.red[600],
-        labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-        tabs: [
-          Tab(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('Pending'),
-                if (pendingIncidents.isNotEmpty) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                Positioned(
+                  bottom: 0,
+                  right: 0,
+                  child: Container(
+                    width: 14,
+                    height: 14,
                     decoration: BoxDecoration(
-                      color: Colors.red[600],
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      '${pendingIncidents.length}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                      ),
+                      color: const Color(0xFF4CAF50),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: white, width: 2),
                     ),
                   ),
-                ],
+                ),
               ],
             ),
           ),
-          Tab(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Processed'),
-                if (processedIncidents.isNotEmpty) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.green[600],
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      '${processedIncidents.length}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
+                const Text('Admin Control Center',
+                    style: TextStyle(
+                        color: white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600)),
+                Text('Incident Management System',
+                    style:
+                        TextStyle(color: white.withOpacity(0.8), fontSize: 11)),
               ],
             ),
+          ),
+          // Notification badge
+          Stack(
+            children: [
+              IconButton(
+                icon: const Icon(Icons.notifications_none_rounded,
+                    color: white, size: 26),
+                onPressed: () => _showNotificationsDialog(),
+              ),
+              if (pendingReview > 0)
+                Positioned(
+                  right: 8,
+                  top: 8,
+                  child: Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: warningOrange,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: white, width: 1.5),
+                    ),
+                    child: Text('$pendingReview',
+                        style: const TextStyle(
+                            color: white,
+                            fontSize: 9,
+                            fontWeight: FontWeight.bold)),
+                  ),
+                ),
+            ],
+          ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert, color: white),
+            onSelected: _handleMenuSelection,
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                  value: 'analytics',
+                  child: Row(children: [
+                    Icon(Icons.analytics_rounded, size: 20, color: primaryRed),
+                    SizedBox(width: 8),
+                    Text('Analytics')
+                  ])),
+              const PopupMenuItem(
+                  value: 'export',
+                  child: Row(children: [
+                    Icon(Icons.download_rounded,
+                        size: 20, color: successGreen),
+                    SizedBox(width: 8),
+                    Text('Export Data')
+                  ])),
+              const PopupMenuItem(
+                  value: 'settings',
+                  child: Row(children: [
+                    Icon(Icons.settings_rounded,
+                        size: 20, color: textMedium),
+                    SizedBox(width: 8),
+                    Text('Settings')
+                  ])),
+            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _buildBody() {
-    return Column(
-      children: [
-        // Search and Filter Bar
-        _buildSearchFilterBar(),
+  // ─── Admin Greeting (mirrors CitizenDashboard greeting card) ─────────────
+  Widget _buildAdminGreeting() {
+    return Container(
+      margin: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(0.03),
+              blurRadius: 10,
+              offset: const Offset(0, 4))
+        ],
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(_getGreeting(),
+                    style: const TextStyle(color: textMedium, fontSize: 14)),
+                const SizedBox(height: 4),
+                const Text('Admin',
+                    style: TextStyle(
+                        color: textDark,
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold)),
+                const SizedBox(height: 4),
+                Text(_getFormattedDate(),
+                    style: const TextStyle(color: textLight, fontSize: 12)),
+              ],
+            ),
+          ),
+          // Alert indicator
+          if (hasAlerts)
+            AnimatedBuilder(
+              animation: _pulseController,
+              builder: (context, child) => Transform.scale(
+                scale: 1.0 + 0.08 * _pulseController.value,
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: primaryRedLight,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: const Icon(Icons.warning_amber_rounded,
+                      color: primaryRed, size: 28),
+                ),
+              ),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: primaryRedLight,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: const Icon(Icons.shield_rounded,
+                  color: primaryRed, size: 28),
+            ),
+        ],
+      ),
+    );
+  }
 
-        // Main Content
-        Expanded(
-          child: TabBarView(
+  // ─── Metrics Cards (3-column, same as CitizenDashboard) ──────────────────
+  Widget _buildMetricsCards() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          _buildMetricCard('Total', '$totalReports',
+              Icons.folder_copy_rounded),
+          const SizedBox(width: 12),
+          _buildMetricCard('Pending', '$pendingReview',
+              Icons.pending_actions_rounded),
+          const SizedBox(width: 12),
+          _buildMetricCard('Done', '$completedReports',
+              Icons.check_circle_rounded),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMetricCard(String label, String value, IconData icon) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: white,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [
+            BoxShadow(
+                color: Colors.black.withOpacity(0.03),
+                blurRadius: 8,
+                offset: const Offset(0, 2))
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: primaryRedLight,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, color: primaryRed, size: 18),
+            ),
+            const SizedBox(height: 12),
+            Text(value,
+                style: const TextStyle(
+                    color: textDark,
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold)),
+            Text(label,
+                style: const TextStyle(
+                    color: textLight,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ─── Quick Actions (same structure as CitizenDashboard) ───────────────────
+  Widget _buildQuickActions() {
+    return Container(
+      margin: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(0.03),
+              blurRadius: 10,
+              offset: const Offset(0, 4))
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('QUICK ACTIONS',
+              style: TextStyle(
+                  color: textLight,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5)),
+          const SizedBox(height: 16),
+          Row(
             children: [
-              _buildPendingTab(),
-              _buildProcessedTab(),
+              _buildActionButton(
+                icon: Icons.pending_actions_rounded,
+                label: 'Pending',
+                isActive: _selectedTab == 'pending',
+                onTap: () => setState(() => _selectedTab = 'pending'),
+              ),
+              const SizedBox(width: 12),
+              _buildActionButton(
+                icon: Icons.done_all_rounded,
+                label: 'Processed',
+                isActive: _selectedTab == 'processed',
+                onTap: () => setState(() => _selectedTab = 'processed'),
+              ),
+              const SizedBox(width: 12),
+              _buildActionButton(
+                icon: Icons.map_rounded,
+                label: 'Live Map',
+                isActive: _selectedTab == 'map',
+                onTap: () => setState(() => _selectedTab = 'map'),
+              ),
+              const SizedBox(width: 12),
+              _buildActionButton(
+                icon: Icons.analytics_rounded,
+                label: 'Analytics',
+                isActive: false,
+                onTap: () => _showAnalyticsDialog(),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActionButton({
+    required IconData icon,
+    required String label,
+    required bool isActive,
+    VoidCallback? onTap,
+  }) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          decoration: BoxDecoration(
+            color: isActive ? primaryRedLight : backgroundGrey,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            children: [
+              Icon(icon,
+                  color: isActive ? primaryRed : textMedium, size: 22),
+              const SizedBox(height: 4),
+              Text(label,
+                  style: TextStyle(
+                      color: isActive ? primaryRed : textMedium,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600)),
             ],
           ),
         ),
-      ],
+      ),
     );
   }
 
+  // ─── Search & Filter Bar ──────────────────────────────────────────────────
   Widget _buildSearchFilterBar() {
+    if (_selectedTab == 'map') return const SizedBox.shrink();
     return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16),
       padding: const EdgeInsets.all(16),
-      color: Colors.white,
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(0.03),
+              blurRadius: 8,
+              offset: const Offset(0, 2))
+        ],
+      ),
       child: Row(
         children: [
           Expanded(
             child: Container(
               decoration: BoxDecoration(
-                color: Colors.grey[50],
+                color: backgroundGrey,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.grey[300]!),
+                border: Border.all(color: borderLight),
               ),
               child: TextField(
                 decoration: InputDecoration(
                   hintText: 'Search incidents...',
+                  hintStyle:
+                      const TextStyle(color: textLight, fontSize: 13),
                   border: InputBorder.none,
-                  prefixIcon: Icon(Icons.search, color: Colors.grey[500]),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                  prefixIcon: const Icon(Icons.search_rounded,
+                      color: textLight, size: 20),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 16),
                 ),
+                style: const TextStyle(fontSize: 13, color: textDark),
                 onChanged: (value) {
                   setState(() => _searchQuery = value);
                   _debounceSearch();
@@ -429,23 +848,30 @@ class _AdminDashboardState extends State<AdminDashboard>
             icon: Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: Colors.grey[50],
+                color: backgroundGrey,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.grey[300]!),
+                border: Border.all(color: borderLight),
               ),
-              child: const Icon(Icons.filter_list, size: 20),
+              child: const Icon(Icons.filter_list_rounded,
+                  size: 20, color: textDark),
             ),
             onSelected: (value) {
               setState(() => _selectedFilter = value);
               _loadIncidentsWithFilters();
             },
-            itemBuilder: (context) => [
-              const PopupMenuItem(value: 'all', child: Text('All Incidents')),
-              const PopupMenuItem(value: 'pending', child: Text('Pending')),
-              const PopupMenuItem(value: 'approved', child: Text('Approved')),
-              const PopupMenuItem(value: 'assigned', child: Text('Assigned')),
-              const PopupMenuItem(value: 'completed', child: Text('Completed')),
-              const PopupMenuItem(value: 'rejected', child: Text('Rejected')),
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                  value: 'all', child: Text('All Incidents')),
+              const PopupMenuItem(
+                  value: 'pending', child: Text('Pending')),
+              const PopupMenuItem(
+                  value: 'approved', child: Text('Approved')),
+              const PopupMenuItem(
+                  value: 'assigned', child: Text('Assigned')),
+              const PopupMenuItem(
+                  value: 'completed', child: Text('Completed')),
+              const PopupMenuItem(
+                  value: 'rejected', child: Text('Rejected')),
             ],
           ),
         ],
@@ -453,463 +879,380 @@ class _AdminDashboardState extends State<AdminDashboard>
     );
   }
 
-  Widget _buildPendingTab() {
-    final filteredIncidents = _searchQuery.isEmpty
+  // ─── Tab Selector ─────────────────────────────────────────────────────────
+  Widget _buildTabSelector() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Row(
+        children: [
+          Text(
+            _selectedTab == 'pending'
+                ? 'PENDING INCIDENTS'
+                : _selectedTab == 'processed'
+                    ? 'PROCESSED INCIDENTS'
+                    : 'LIVE DRIVER MAP',
+            style: const TextStyle(
+                color: textLight,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.5),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: primaryRedLight,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              _selectedTab == 'pending'
+                  ? '${pendingIncidents.length}'
+                  : _selectedTab == 'processed'
+                      ? '${processedIncidents.length}'
+                      : '${_mockDrivers.length}',
+              style: const TextStyle(
+                  color: primaryRed,
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold),
+            ),
+          ),
+          if (_selectedIncidents.isNotEmpty) ...[
+            const SizedBox(width: 8),
+            Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: primaryRedLight,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: primaryRed),
+              ),
+              child: Text(
+                '${_selectedIncidents.length} selected',
+                style: const TextStyle(
+                    color: primaryRed,
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ─── Tab Content ──────────────────────────────────────────────────────────
+  Widget _buildTabContent() {
+    switch (_selectedTab) {
+      case 'map':
+        return _buildDriverMapSection();
+      case 'processed':
+        return _buildProcessedContent();
+      default:
+        return _buildPendingContent();
+    }
+  }
+
+  // ─── PENDING CONTENT ──────────────────────────────────────────────────────
+  Widget _buildPendingContent() {
+    final filtered = _searchQuery.isEmpty
         ? pendingIncidents
         : pendingIncidents
-            .where((incident) =>
-                incident.description
+            .where((i) =>
+                (i.description
                         ?.toLowerCase()
-                        .contains(_searchQuery.toLowerCase()) ==
-                    true ||
-                incident.id
-                    .toLowerCase()
-                    .contains(_searchQuery.toLowerCase()) ||
-                incident.location.toString().toLowerCase()
-                    .contains(_searchQuery.toLowerCase()))
-            .toList();
-
-    return SingleChildScrollView(
-      child: Column(
-        children: [
-          // Alert Banner for high pending incidents
-          if (hasAlerts)
-            Container(
-              margin: const EdgeInsets.all(16),
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [Colors.red[100]!, Colors.red[50]!],
-                ),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.red[200]!),
-              ),
-              child: Row(
-                children: [
-                  AnimatedBuilder(
-                    animation: _pulseController,
-                    builder: (context, child) {
-                      return Transform.scale(
-                        scale: 1.0 + 0.1 * _pulseController.value,
-                        child: Icon(
-                          Icons.warning,
-                          color: Colors.red[600],
-                          size: 28,
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'High Priority Alert',
-                          style: TextStyle(
-                            color: Colors.red[800],
-                            fontWeight: FontWeight.bold,
-                            fontSize: 15,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '$pendingReview incidents awaiting review. Immediate action required.',
-                          style: TextStyle(
-                            color: Colors.red[700],
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(Icons.arrow_forward, color: Colors.red[600], size: 20),
-                ],
-              ),
-            ).animate().fadeIn().slide(),
-
-          // Bulk Actions Bar
-          if (_selectedIncidents.isNotEmpty) _buildBulkActionsBar(),
-
-          // Statistics Section
-          _buildStatisticsSection(),
-          const SizedBox(height: 16),
-
-          // Pending Incidents List
-          _buildPendingIncidentsList(filteredIncidents),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildProcessedTab() {
-    final filteredIncidents = _searchQuery.isEmpty
-        ? processedIncidents
-        : processedIncidents
-            .where((incident) =>
-                incident.description
-                        ?.toLowerCase()
-                        .contains(_searchQuery.toLowerCase()) ==
-                    true ||
-                incident.id
-                    .toLowerCase()
-                    .contains(_searchQuery.toLowerCase()) ||
-                incident.location.toString()
+                        .contains(_searchQuery.toLowerCase()) ??
+                    false) ||
+                i.id.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+                i.location.address
                     .toLowerCase()
                     .contains(_searchQuery.toLowerCase()))
             .toList();
 
-    return SingleChildScrollView(
-      child: Column(
-        children: [
-          const SizedBox(height: 16),
-          _buildProcessedStatistics(),
-          const SizedBox(height: 16),
-          _buildProcessedIncidentsList(filteredIncidents),
-        ],
-      ),
+    return Column(
+      children: [
+        if (hasAlerts) _buildAlertBanner(),
+        if (_selectedIncidents.isNotEmpty) _buildBulkActionsBar(),
+        _buildIncidentsList(filtered, isPending: true),
+        const SizedBox(height: 20),
+      ],
     );
   }
 
-  Widget _buildBulkActionsBar() {
+  Widget _buildAlertBanner() {
     return Container(
       margin: const EdgeInsets.all(16),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.blue[50],
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.blue[200]!),
+        color: primaryRed,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+              color: primaryRed.withOpacity(0.3),
+              blurRadius: 15,
+              offset: const Offset(0, 8))
+        ],
       ),
       child: Row(
         children: [
-          Icon(Icons.checklist, color: Colors.blue[600], size: 24),
+          AnimatedBuilder(
+            animation: _pulseController,
+            builder: (context, child) => Transform.scale(
+              scale: 1.0 + 0.1 * _pulseController.value,
+              child: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                    color: white.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(10)),
+                child: const Icon(Icons.warning_amber_rounded,
+                    color: white, size: 22),
+              ),
+            ),
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '${_selectedIncidents.length} incidents selected',
-                  style: TextStyle(
-                    color: Colors.blue[800],
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Choose an action to perform on all selected incidents',
-                  style: TextStyle(
-                    color: Colors.blue[600],
-                    fontSize: 12,
-                  ),
-                ),
+                const Text('High Priority Alert',
+                    style: TextStyle(
+                        color: white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15)),
+                Text('$pendingReview incidents awaiting review',
+                    style: TextStyle(
+                        color: white.withOpacity(0.9), fontSize: 13)),
               ],
             ),
           ),
-          PopupMenuButton<String>(
-            icon: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: Colors.blue[600],
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Text(
-                'Bulk Actions',
-                style: TextStyle(color: Colors.white, fontSize: 12),
-              ),
-            ),
-            onSelected: (action) => _handleBulkAction(action),
-            itemBuilder: (context) => [
-              const PopupMenuItem(
-                value: 'approve',
-                child: Row(
-                  children: [
-                    Icon(Icons.check_circle, color: Colors.green, size: 18),
-                    SizedBox(width: 8),
-                    Text('Approve Selected'),
-                  ],
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'reject',
-                child: Row(
-                  children: [
-                    Icon(Icons.cancel, color: Colors.red, size: 18),
-                    SizedBox(width: 8),
-                    Text('Reject Selected'),
-                  ],
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'assign',
-                child: Row(
-                  children: [
-                    Icon(Icons.assignment, color: Colors.blue, size: 18),
-                    SizedBox(width: 8),
-                    Text('Assign Department'),
-                  ],
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'clear',
-                child: Row(
-                  children: [
-                    Icon(Icons.clear_all, color: Colors.grey, size: 18),
-                    SizedBox(width: 8),
-                    Text('Clear Selection'),
-                  ],
-                ),
-              ),
-            ],
-          ),
+          const Icon(Icons.arrow_forward_ios_rounded,
+              color: white, size: 16),
         ],
       ),
-    );
+    ).animate().fadeIn().slideY(begin: -0.2);
   }
 
-  Widget _buildStatisticsSection() {
+  // ─── Dashboard Overview (inline stats) ───────────────────────────────────
+  Widget _buildDashboardOverview() {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Dashboard Overview',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-              color: Colors.black87,
-            ),
-          ),
+          const Text('DASHBOARD OVERVIEW',
+              style: TextStyle(
+                  color: textLight,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5)),
           const SizedBox(height: 12),
           GridView.count(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             crossAxisCount: 2,
-            childAspectRatio: 1.4,
+            childAspectRatio: 1.5,
             crossAxisSpacing: 12,
             mainAxisSpacing: 12,
             children: [
-              _buildStatCard(
-                'Total Reports',
-                totalReports.toString(),
-                Icons.description,
-                Colors.blue,
-              ),
-              _buildStatCard(
-                'Pending Review',
-                pendingReview.toString(),
-                Icons.pending_actions,
-                Colors.orange,
-              ),
-              _buildStatCard(
-                'Approved',
-                approvedReports.toString(),
-                Icons.check_circle,
-                Colors.green,
-              ),
-              _buildStatCard(
-                'Completed',
-                completedReports.toString(),
-                Icons.done_all,
-                Colors.purple,
-              ),
+              _buildStatCard('Total Reports', '$totalReports',
+                  Icons.description_rounded, primaryRed),
+              _buildStatCard('Pending', '$pendingReview',
+                  Icons.pending_actions_rounded, warningOrange),
+              _buildStatCard('Approved', '$approvedReports',
+                  Icons.check_circle_rounded, successGreen),
+              _buildStatCard('Completed', '$completedReports',
+                  Icons.done_all_rounded, const Color(0xFF1565C0)),
             ],
-          ),
-
-          // Additional metrics
-          const SizedBox(height: 16),
-          _buildAdditionalMetrics(),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildProcessedStatistics() {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Processing Summary',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-              color: Colors.black87,
-            ),
           ),
           const SizedBox(height: 12),
-          GridView.count(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            crossAxisCount: 2,
-            childAspectRatio: 1.4,
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 12,
-            children: [
-              _buildStatCard(
-                'Approved',
-                approvedReports.toString(),
-                Icons.check_circle,
-                Colors.green,
-              ),
-              _buildStatCard(
-                'Completed',
-                completedReports.toString(),
-                Icons.done_all,
-                Colors.purple,
-              ),
-              _buildStatCard(
-                'Rejected',
-                rejectedReports.toString(),
-                Icons.cancel,
-                Colors.red,
-              ),
-              _buildStatCard(
-                'Avg Response',
-                '${avgResponseTime.toStringAsFixed(1)}m',
-                Icons.timer,
-                Colors.blue,
-              ),
-            ],
-          ),
+          _buildPerformanceCard(),
         ],
       ),
-    );
-  }
-
-  Widget _buildAdditionalMetrics() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.grey.withOpacity(0.1),
-            blurRadius: 10,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Performance Metrics',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: Colors.black87,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              _buildMetricItem('Response Time',
-                  '${avgResponseTime.toStringAsFixed(1)}m', Icons.timer),
-              _buildMetricItem('Success Rate', '${_calculateSuccessRate()}%',
-                  Icons.trending_up),
-              _buildMetricItem(
-                  'Active Users', '${_getActiveUsers()}', Icons.people),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMetricItem(String label, String value, IconData icon) {
-    return Column(
-      children: [
-        Icon(icon, color: Colors.blue[600], size: 24),
-        const SizedBox(height: 4),
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            color: Colors.black87,
-          ),
-        ),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            color: Colors.grey[600],
-          ),
-        ),
-      ],
     );
   }
 
   Widget _buildStatCard(
       String title, String value, IconData icon, Color color) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.grey.withOpacity(0.1),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
+              color: Colors.black.withOpacity(0.03),
+              blurRadius: 8,
+              offset: const Offset(0, 2))
         ],
       ),
       child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
             padding: const EdgeInsets.all(6),
             decoration: BoxDecoration(
-              color: color.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, color: color, size: 18),
+                color: color.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(8)),
+            child: Icon(icon, color: color, size: 16),
           ),
-          const SizedBox(height: 6),
-          Text(
-            title,
-            style: TextStyle(
-              color: Colors.grey[600],
-              fontSize: 10,
-              fontWeight: FontWeight.w500,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: Colors.black87,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          const SizedBox(height: 8),
+          Text(title,
+              style:
+                  const TextStyle(color: textLight, fontSize: 10),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis),
+          Text(value,
+              style: const TextStyle(
+                  color: textDark,
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold)),
         ],
       ),
     ).animate().fadeIn(delay: const Duration(milliseconds: 100));
   }
 
-  Widget _buildPendingIncidentsList(List<Incident> incidents) {
+  Widget _buildPerformanceCard() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(0.03),
+              blurRadius: 8,
+              offset: const Offset(0, 2))
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('PERFORMANCE METRICS',
+              style: TextStyle(
+                  color: textLight,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5)),
+          const SizedBox(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              _buildPerfItem('Response',
+                  '${avgResponseTime.toStringAsFixed(1)}m',
+                  Icons.timer_rounded, primaryRed),
+              _buildPerfItem('Success Rate',
+                  '${_calculateSuccessRate()}%',
+                  Icons.trending_up_rounded, successGreen),
+              _buildPerfItem('Drivers',
+                  '${_mockDrivers.where((d) => d.status == 'available').length} avail',
+                  Icons.directions_car_rounded, const Color(0xFF1565C0)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPerfItem(
+      String label, String value, IconData icon, Color color) {
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+              color: color.withOpacity(0.1), shape: BoxShape.circle),
+          child: Icon(icon, color: color, size: 18),
+        ),
+        const SizedBox(height: 6),
+        Text(value,
+            style: const TextStyle(
+                color: textDark,
+                fontSize: 14,
+                fontWeight: FontWeight.bold)),
+        Text(label,
+            style: const TextStyle(color: textLight, fontSize: 10)),
+      ],
+    );
+  }
+
+  // ─── PROCESSED CONTENT ────────────────────────────────────────────────────
+  Widget _buildProcessedContent() {
+    final filtered = _searchQuery.isEmpty
+        ? processedIncidents
+        : processedIncidents
+            .where((i) =>
+                (i.description
+                        ?.toLowerCase()
+                        .contains(_searchQuery.toLowerCase()) ??
+                    false) ||
+                i.id.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+                i.location.address
+                    .toLowerCase()
+                    .contains(_searchQuery.toLowerCase()))
+            .toList();
+
+    return Column(
+      children: [
+        _buildProcessedSummary(),
+        const SizedBox(height: 16),
+        _buildIncidentsList(filtered, isPending: false),
+        const SizedBox(height: 20),
+      ],
+    );
+  }
+
+  Widget _buildProcessedSummary() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('PROCESSING SUMMARY',
+              style: TextStyle(
+                  color: textLight,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5)),
+          const SizedBox(height: 12),
+          GridView.count(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisCount: 2,
+            childAspectRatio: 1.5,
+            crossAxisSpacing: 12,
+            mainAxisSpacing: 12,
+            children: [
+              _buildStatCard('Approved', '$approvedReports',
+                  Icons.check_circle_rounded, successGreen),
+              _buildStatCard('Completed', '$completedReports',
+                  Icons.done_all_rounded, const Color(0xFF1565C0)),
+              _buildStatCard('Rejected', '$rejectedReports',
+                  Icons.cancel_rounded, primaryRed),
+              _buildStatCard('Avg Response',
+                  '${avgResponseTime.toStringAsFixed(1)}m',
+                  Icons.timer_rounded, warningOrange),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─── Incidents List ───────────────────────────────────────────────────────
+  Widget _buildIncidentsList(List<Incident> incidents,
+      {required bool isPending}) {
     if (incidents.isEmpty) {
       return _buildEmptyState(
-        'No pending incidents',
-        'All incidents have been reviewed and processed',
-        Icons.check_circle_outline,
+        isPending ? 'No pending incidents' : 'No processed incidents',
+        isPending
+            ? 'All incidents have been reviewed'
+            : 'Processed incidents will appear here',
+        isPending
+            ? Icons.check_circle_outline_rounded
+            : Icons.history_rounded,
       );
     }
-
     return ListView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
@@ -918,342 +1261,1026 @@ class _AdminDashboardState extends State<AdminDashboard>
       itemBuilder: (context, index) {
         final incident = incidents[index];
         final isSelected = _selectedIncidents.contains(incident.id);
-
         return Column(
           children: [
             if (index > 0) const SizedBox(height: 12),
-            GestureDetector(
-              onLongPress: () => _toggleIncidentSelection(incident.id),
-              child: Stack(
-                children: [
-                  IncidentCard(
-                    incident: incident,
-                    isPending: true,
-                    isAdminView: true,
-                    onApprove: () => _approveIncident(incident),
-                    onReject: () => _rejectIncident(incident),
-                    onAssignDepartment: () => _showDepartmentDialog(incident),
-                  ),
-                  if (isSelected)
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: const BoxDecoration(
-                          color: Colors.blue,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.check,
-                          color: Colors.white,
-                          size: 16,
+            FadeTransition(
+              opacity: _fadeAnim,
+              child: GestureDetector(
+                onLongPress: isPending
+                    ? () => _toggleIncidentSelection(incident.id)
+                    : null,
+                child: Stack(
+                  children: [
+                    IncidentCard(
+                      incident: incident,
+                      isPending: isPending,
+                      isAdminView: true,
+                      onApprove: isPending
+                          ? () => _approveIncident(incident)
+                          : null,
+                      onReject: isPending
+                          ? () => _rejectIncident(incident)
+                          : null,
+                      onAssignDepartment: isPending
+                          ? () => _showDepartmentDialog(incident)
+                          : null,
+                    ),
+                    if (isSelected)
+                      Positioned(
+                        top: 8,
+                        right: 8,
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: const BoxDecoration(
+                              color: primaryRed, shape: BoxShape.circle),
+                          child: const Icon(Icons.check_rounded,
+                              color: white, size: 14),
                         ),
                       ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // ─── DRIVER MAP SECTION ───────────────────────────────────────────────────
+  Widget _buildDriverMapSection() {
+    return Column(
+      children: [
+        // Legend
+        _buildMapLegend(),
+        const SizedBox(height: 12),
+        // Map
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Container(
+            height: 380,
+            decoration: BoxDecoration(
+              color: white,
+              borderRadius: BorderRadius.circular(20),
+              boxShadow: [
+                BoxShadow(
+                    color: Colors.black.withOpacity(0.05),
+                    blurRadius: 15,
+                    offset: const Offset(0, 5))
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(20),
+              child: Stack(
+                children: [
+                  FlutterMap(
+                    mapController: _mapController,
+                    options: const MapOptions(
+                      initialCenter: _karachiCenter,
+                      initialZoom: 12.0,
+                      maxZoom: 18.0,
+                      minZoom: 8.0,
                     ),
+                    children: [
+                      TileLayer(
+                        urlTemplate:
+                            'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        subdomains: const ['a', 'b', 'c'],
+                        userAgentPackageName: 'com.incident.reporting.app',
+                      ),
+                      MarkerLayer(
+                        markers: _mockDrivers.map((driver) {
+                          final color = _orgColor(driver.department);
+                          return Marker(
+                            point: driver.location,
+                            width: 56,
+                            height: 64,
+                            child: GestureDetector(
+                              onTap: () =>
+                                  setState(() => _selectedDriver = driver),
+                              child: Column(
+                                children: [
+                                  Container(
+                                    width: 40,
+                                    height: 40,
+                                    decoration: BoxDecoration(
+                                      color: color,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                          color: white, width: 2.5),
+                                      boxShadow: [
+                                        BoxShadow(
+                                            color:
+                                                color.withOpacity(0.4),
+                                            blurRadius: 8,
+                                            offset: const Offset(0, 3))
+                                      ],
+                                    ),
+                                    child: Icon(
+                                        _orgIcon(driver.department),
+                                        color: white,
+                                        size: 20),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 5, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: driver.status == 'available'
+                                          ? successGreen
+                                          : warningOrange,
+                                      borderRadius:
+                                          BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      driver.status == 'available'
+                                          ? '●'
+                                          : '■',
+                                      style: const TextStyle(
+                                          color: white, fontSize: 8),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                      // Incident markers
+                      MarkerLayer(
+                        markers: pendingIncidents.map((incident) {
+                          final lat =
+                              incident.location.latitude ?? 24.8607;
+                          final lng =
+                              incident.location.longitude ?? 67.0011;
+                          return Marker(
+                            point: LatLng(lat, lng),
+                            width: 44,
+                            height: 50,
+                            child: Column(
+                              children: [
+                                Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: primaryRed,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                        color: white, width: 2),
+                                    boxShadow: [
+                                      BoxShadow(
+                                          color: primaryRed
+                                              .withOpacity(0.4),
+                                          blurRadius: 8,
+                                          offset: const Offset(0, 3))
+                                    ],
+                                  ),
+                                  child: const Icon(
+                                      Icons.warning_amber_rounded,
+                                      color: white,
+                                      size: 18),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 4, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: primaryRed,
+                                    borderRadius:
+                                        BorderRadius.circular(4),
+                                  ),
+                                  child: const Text('INC',
+                                      style: TextStyle(
+                                          color: white, fontSize: 7,fontWeight: FontWeight.bold)),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
+                  // Map header overlay
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: primaryRed,
+                        borderRadius: const BorderRadius.only(
+                          topLeft: Radius.circular(20),
+                          topRight: Radius.circular(20),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(6),
+                            decoration: BoxDecoration(
+                                color: white.withOpacity(0.2),
+                                borderRadius: BorderRadius.circular(8)),
+                            child: const Icon(Icons.map_rounded,
+                                color: white, size: 18),
+                          ),
+                          const SizedBox(width: 10),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment:
+                                  CrossAxisAlignment.start,
+                              children: [
+                                Text('LIVE DRIVER TRACKING',
+                                    style: TextStyle(
+                                        color: white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        letterSpacing: 0.5)),
+                                Text('Real-time ambulance locations',
+                                    style: TextStyle(
+                                        color: white,
+                                        fontSize: 10)),
+                              ],
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: white,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                AnimatedBuilder(
+                                  animation: _pulseController,
+                                  builder: (context, child) =>
+                                      Transform.scale(
+                                    scale:
+                                        1.0 + 0.3 * _pulseController.value,
+                                    child: Container(
+                                      width: 7,
+                                      height: 7,
+                                      decoration: const BoxDecoration(
+                                          color: successGreen,
+                                          shape: BoxShape.circle),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                const Text('LIVE',
+                                    style: TextStyle(
+                                        color: primaryRed,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  // Map controls
+                  Positioned(
+                    bottom: 12,
+                    right: 12,
+                    child: Column(
+                      children: [
+                        _buildMapControlBtn(Icons.add_rounded, () {
+                          _mapController.move(
+                              _mapController.camera.center,
+                              _mapController.camera.zoom + 1);
+                        }),
+                        const SizedBox(height: 8),
+                        _buildMapControlBtn(Icons.remove_rounded, () {
+                          _mapController.move(
+                              _mapController.camera.center,
+                              _mapController.camera.zoom - 1);
+                        }),
+                        const SizedBox(height: 8),
+                        _buildMapControlBtn(Icons.center_focus_strong_rounded,
+                            () {
+                          _mapController.move(_karachiCenter, 12.0);
+                        }),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildProcessedIncidentsList(List<Incident> incidents) {
-    if (incidents.isEmpty) {
-      return _buildEmptyState(
-        'No processed incidents',
-        'Processed incidents will appear here',
-        Icons.history,
-      );
-    }
-
-    return ListView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      itemCount: incidents.length,
-      itemBuilder: (context, index) {
-        final incident = incidents[index];
-        return Column(
-          children: [
-            if (index > 0) const SizedBox(height: 12),
-            IncidentCard(
-              incident: incident,
-              isPending: false,
-              isAdminView: true,
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildEmptyState(String title, String subtitle, IconData icon) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Lottie.asset(
-              'assets/animations/empty.json',
-              width: 200,
-              height: 200,
-              repeat: true,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              title,
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-                color: Colors.grey,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              subtitle,
-              style: TextStyle(
-                fontSize: 14,
-                color: Colors.grey[500],
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildShimmerLoading() {
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: 3,
-      itemBuilder: (context, index) {
-        return Shimmer.fromColors(
-          baseColor: Colors.grey[300]!,
-          highlightColor: Colors.grey[100]!,
-          child: Container(
-            margin: const EdgeInsets.only(bottom: 16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            height: 200,
           ),
-        );
-      },
-    );
-  }
-
-  Widget _buildFloatingActionButton() {
-    return FloatingActionButton.extended(
-      onPressed: () => _refreshData(),
-      backgroundColor: Colors.red[600],
-      elevation: 4,
-      icon: RotationTransition(
-        turns: _refreshController,
-        child: const Icon(Icons.refresh, color: Colors.white, size: 20),
-      ),
-      label: const Text(
-        'Refresh',
-        style: TextStyle(
-          color: Colors.white,
-          fontWeight: FontWeight.w600,
-          fontSize: 14,
         ),
+        // Selected driver info card
+        if (_selectedDriver != null) _buildDriverInfoCard(_selectedDriver!),
+        const SizedBox(height: 12),
+        // Drivers list
+        _buildDriversList(),
+        const SizedBox(height: 20),
+      ],
+    );
+  }
+
+  Widget _buildMapControlBtn(IconData icon, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 36,
+        height: 36,
+        decoration: BoxDecoration(
+          color: white,
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+                color: Colors.black.withOpacity(0.1),
+                blurRadius: 6,
+                offset: const Offset(0, 2))
+          ],
+        ),
+        child: Icon(icon, color: textDark, size: 18),
       ),
     );
   }
 
-  // Action Methods
-  void _refreshData() {
-    setState(() => _isLoading = true);
-    _refreshController.repeat();
+  Widget _buildMapLegend() {
+    final orgs = [
+      ('Edhi Foundation', const Color(0xFF1565C0)),
+      ('Chippa Ambulance', const Color(0xFF2E7D32)),
+      ('Aman Foundation', const Color(0xFF6A1B9A)),
+      ('Incident', primaryRed),
+    ];
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(0.03),
+              blurRadius: 8,
+              offset: const Offset(0, 2))
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('MAP LEGEND',
+              style: TextStyle(
+                  color: textLight,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5)),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            children: orgs.map((org) {
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 12,
+                    height: 12,
+                    decoration: BoxDecoration(
+                        color: org.$2, shape: BoxShape.circle),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(org.$1,
+                      style: const TextStyle(
+                          color: textDark,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500)),
+                ],
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
 
-    _loadDashboardData().then((_) {
-      _refreshController.stop();
-      _refreshController.reset();
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Row(
+  Widget _buildDriverInfoCard(DriverLocation driver) {
+    final color = _orgColor(driver.department);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: color.withOpacity(0.3), width: 1.5),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(0.05),
+              blurRadius: 10,
+              offset: const Offset(0, 4))
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: color.withOpacity(0.1),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(_orgIcon(driver.department), color: color, size: 24),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.check_circle, color: Colors.white, size: 20),
-                SizedBox(width: 8),
-                Text(
-                  'Dashboard refreshed successfully',
-                  style: TextStyle(fontSize: 14),
+                Text(driver.name,
+                    style: const TextStyle(
+                        color: textDark,
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold)),
+                Text(driver.department,
+                    style: TextStyle(color: color, fontSize: 12)),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: driver.status == 'available'
+                            ? successGreen.withOpacity(0.1)
+                            : warningOrange.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        driver.status == 'available'
+                            ? '● Available'
+                            : '■ Busy',
+                        style: TextStyle(
+                            color: driver.status == 'available'
+                                ? successGreen
+                                : warningOrange,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (driver.assignedIncidentId != null) ...[
+                      const SizedBox(width: 8),
+                      Text('Case: ${driver.assignedIncidentId}',
+                          style: const TextStyle(
+                              color: textLight, fontSize: 11)),
+                    ],
+                  ],
                 ),
               ],
             ),
-            backgroundColor: Colors.green,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
+          ),
+          GestureDetector(
+            onTap: () => setState(() => _selectedDriver = null),
+            child: Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                  color: backgroundGrey, shape: BoxShape.circle),
+              child:
+                  const Icon(Icons.close_rounded, color: textLight, size: 16),
             ),
           ),
-        );
-      }
-    });
+        ],
+      ),
+    );
   }
 
-  void _approveIncident(Incident incident) async {
-    // Show department selection dialog first
-    final department = await _showDepartmentSelectionDialog();
-    if (department == null) return; // User cancelled
+  Widget _buildDriversList() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('ALL DRIVERS',
+              style: TextStyle(
+                  color: textLight,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5)),
+          const SizedBox(height: 10),
+          ..._mockDrivers.map((driver) {
+            final color = _orgColor(driver.department);
+            return GestureDetector(
+              onTap: () {
+                setState(() => _selectedDriver = driver);
+                _mapController.move(driver.location, 15.0);
+              },
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: white,
+                  borderRadius: BorderRadius.circular(14),
+                  border: _selectedDriver?.id == driver.id
+                      ? Border.all(color: color, width: 1.5)
+                      : null,
+                  boxShadow: [
+                    BoxShadow(
+                        color: Colors.black.withOpacity(0.03),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2))
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                          color: color.withOpacity(0.1),
+                          shape: BoxShape.circle),
+                      child:
+                          Icon(_orgIcon(driver.department), color: color, size: 20),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(driver.name,
+                              style: const TextStyle(
+                                  color: textDark,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600)),
+                          Text(driver.department,
+                              style: const TextStyle(
+                                  color: textLight, fontSize: 11)),
+                        ],
+                      ),
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: driver.status == 'available'
+                                ? successGreen.withOpacity(0.1)
+                                : warningOrange.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            driver.status == 'available'
+                                ? 'Available'
+                                : 'Busy',
+                            style: TextStyle(
+                                color: driver.status == 'available'
+                                    ? successGreen
+                                    : warningOrange,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        const Icon(Icons.arrow_forward_ios_rounded,
+                            size: 12, color: textLight),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
 
-    try {
-      print(
-          '✅ Approving incident: ${incident.id} with department: $department');
-
-      final result = await AdminService.approveIncident(incident.id,
-          department: department);
-
-      if (result['success']) {
-        // Refresh the entire dashboard data to get updated stats
-        await _loadDashboardData();
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                  'Incident ${incident.id} approved and assigned to $department'),
-              backgroundColor: Colors.green,
-            ),
-          );
-        }
-
-        print('✅ Incident ${incident.id} approved successfully');
-      } else {
-        print('❌ Failed to approve incident: ${result['error']}');
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Error: ${result['error']}'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      print('💥 Error approving incident: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error approving incident: $e'),
-            backgroundColor: Colors.red,
+  // ─── Bulk Actions Bar ─────────────────────────────────────────────────────
+  Widget _buildBulkActionsBar() {
+    return Container(
+      margin: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: primaryRedLight,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: primaryRed.withOpacity(0.3)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration:
+                const BoxDecoration(color: primaryRed, shape: BoxShape.circle),
+            child: const Icon(Icons.checklist_rounded,
+                color: white, size: 18),
           ),
-        );
-      }
-    }
-  }
-
-  void _rejectIncident(Incident incident) async {
-    final reason = await _showRejectionReasonDialog();
-    if (reason == null || reason.isEmpty) return;
-
-    try {
-      print('❌ Rejecting incident: ${incident.id}');
-
-      final result = await AdminService.rejectIncident(incident.id, reason);
-
-      if (result['success']) {
-        // Refresh the entire dashboard data to get updated stats
-        await _loadDashboardData();
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Incident ${incident.id} rejected successfully'),
-              backgroundColor: Colors.green,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              '${_selectedIncidents.length} selected',
+              style: const TextStyle(
+                  color: primaryRed,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14),
             ),
-          );
-        }
-
-        print('✅ Incident ${incident.id} rejected successfully');
-      } else {
-        print('❌ Failed to reject incident: ${result['error']}');
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Error: ${result['error']}'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      print('💥 Error rejecting incident: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error rejecting incident: $e'),
-            backgroundColor: Colors.red,
           ),
-        );
-      }
-    }
+          PopupMenuButton<String>(
+            icon: Container(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: primaryRed,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Text('Actions',
+                  style: TextStyle(
+                      color: white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600)),
+            ),
+            onSelected: _handleBulkAction,
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                  value: 'approve',
+                  child: Row(children: [
+                    Icon(Icons.check_circle, color: successGreen, size: 18),
+                    SizedBox(width: 8),
+                    Text('Approve All')
+                  ])),
+              const PopupMenuItem(
+                  value: 'reject',
+                  child: Row(children: [
+                    Icon(Icons.cancel, color: primaryRed, size: 18),
+                    SizedBox(width: 8),
+                    Text('Reject All')
+                  ])),
+              const PopupMenuItem(
+                  value: 'assign',
+                  child: Row(children: [
+                    Icon(Icons.assignment, color: textMedium, size: 18),
+                    SizedBox(width: 8),
+                    Text('Assign Department')
+                  ])),
+              const PopupMenuItem(
+                  value: 'clear',
+                  child: Row(children: [
+                    Icon(Icons.clear_all, color: textLight, size: 18),
+                    SizedBox(width: 8),
+                    Text('Clear Selection')
+                  ])),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
-  Future<String?> _showDepartmentSelectionDialog() {
-    final departments = ['Edhi Foundation', 'Chippa Ambulance'];
+  // ─── Empty State ──────────────────────────────────────────────────────────
+  Widget _buildEmptyState(
+      String title, String subtitle, IconData icon) {
+    return Container(
+      margin: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(40),
+      decoration: BoxDecoration(
+          color: white, borderRadius: BorderRadius.circular(20)),
+      child: Column(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: const BoxDecoration(
+                color: primaryRedLight, shape: BoxShape.circle),
+            child:
+                Icon(icon, size: 40, color: primaryRed.withOpacity(0.5)),
+          ),
+          const SizedBox(height: 16),
+          Text(title,
+              style: const TextStyle(
+                  color: textDark,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          Text(subtitle,
+              style: const TextStyle(color: textLight, fontSize: 13),
+              textAlign: TextAlign.center),
+        ],
+      ),
+    );
+  }
 
-    return showDialog<String?>(
+  // ─── Dialogs ──────────────────────────────────────────────────────────────
+  void _showNotificationsDialog() {
+    showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Assign Department'),
-        content: const Text(
-            'Select which ambulance service to assign this incident to:'),
+      builder: (_) => AlertDialog(
+        backgroundColor: white,
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: const BoxDecoration(
+                color: primaryRedLight, shape: BoxShape.circle),
+            child: const Icon(Icons.notifications_rounded,
+                color: primaryRed, size: 20),
+          ),
+          const SizedBox(width: 12),
+          const Text('Notifications',
+              style: TextStyle(
+                  color: textDark,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold)),
+        ]),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildNotifItem('High Priority',
+                  '$pendingReview incidents need review',
+                  Icons.warning_amber_rounded, primaryRed),
+              _buildNotifItem('Driver Status',
+                  '${_mockDrivers.where((d) => d.status == 'available').length} drivers available',
+                  Icons.directions_car_rounded, successGreen),
+              _buildNotifItem('New Reports',
+                  '${pendingIncidents.length} new reports today',
+                  Icons.description_rounded, warningOrange),
+            ],
+          ),
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close',
+                  style: TextStyle(
+                      color: primaryRed, fontWeight: FontWeight.w600))),
+        ],
+      ),
+    );
+  }
+
+
+
+  Widget _buildNotifItem(
+      String title, String subtitle, IconData icon, Color color) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: backgroundGrey,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: borderLight),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+                color: color.withOpacity(0.1), shape: BoxShape.circle),
+            child: Icon(icon, color: color, size: 16),
           ),
-          ...departments
-              .map((dept) => ElevatedButton(
-                    onPressed: () => Navigator.pop(context, dept),
-                    child: Text(dept),
-                  ))
-              .toList(),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    style: const TextStyle(
+                        color: textDark,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13)),
+                Text(subtitle,
+                    style: const TextStyle(color: textLight, fontSize: 11)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAnalyticsDialog() {
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: white,
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('System Analytics',
+            style: TextStyle(
+                color: textDark,
+                fontSize: 18,
+                fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _buildAnalyticsRow('Total Incidents', '$totalReports'),
+            _buildAnalyticsRow('Pending Review', '$pendingReview'),
+            _buildAnalyticsRow('Avg Response',
+                '${avgResponseTime.toStringAsFixed(1)} min'),
+            _buildAnalyticsRow('Success Rate', '${_calculateSuccessRate()}%'),
+            _buildAnalyticsRow(
+                'Active Drivers',
+                '${_mockDrivers.where((d) => d.status == 'busy').length}'),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close',
+                  style: TextStyle(color: primaryRed))),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAnalyticsRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: const TextStyle(color: textMedium)),
+          Text(value,
+              style: const TextStyle(
+                  color: textDark, fontWeight: FontWeight.bold)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNewIncidentBanner(Incident incident) {
+  return GestureDetector(
+    onTap: () {
+      setState(() => _showNewIncidentBanner = false);
+      // Switch to pending tab and show the incident
+      setState(() => _selectedTab = 'pending');
+      _loadDashboardData();
+    },
+    child: Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: warningOrange,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: warningOrange.withOpacity(0.4),
+            blurRadius: 15,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          AnimatedBuilder(
+            animation: _pulseController,
+            builder: (_, __) => Transform.scale(
+              scale: 1.0 + 0.15 * _pulseController.value,
+              child: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: white.withOpacity(0.2),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.notification_important_rounded,
+                    color: white, size: 22),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('🚨 NEW INCIDENT REPORTED',
+                    style: TextStyle(
+                        color: white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                        letterSpacing: 0.3)),
+                const SizedBox(height: 3),
+                Text(
+                  '${incident.category} · ${incident.location.address}',
+                  style: TextStyle(color: white.withOpacity(0.9), fontSize: 12),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: white,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Text('VIEW',
+                style: TextStyle(
+                    color: warningOrange,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 11)),
+          ),
+          const SizedBox(width: 8),
+          GestureDetector(
+            onTap: () => setState(() => _showNewIncidentBanner = false),
+            child: const Icon(Icons.close_rounded, color: white, size: 18),
+          ),
+        ],
+      ),
+    ),
+  ).animate().slideY(begin: -1, duration: 400.ms).fadeIn();
+}
+
+  Future<String?> _showDepartmentSelectionDialog() {
+    final departments = ['Edhi Foundation', 'Chippa Ambulance', 'Aman Foundation'];
+    return showDialog<String?>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: white,
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Assign Department',
+            style: TextStyle(
+                color: textDark,
+                fontSize: 18,
+                fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: departments.map((dept) {
+            final color = _orgColor(dept);
+            return Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              decoration: BoxDecoration(
+                  color: backgroundGrey,
+                  borderRadius: BorderRadius.circular(12)),
+              child: ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                      color: color.withOpacity(0.1),
+                      shape: BoxShape.circle),
+                  child: Icon(_orgIcon(dept), color: color, size: 18),
+                ),
+                title: Text(dept,
+                    style: const TextStyle(
+                        color: textDark, fontWeight: FontWeight.w500)),
+                trailing: const Icon(Icons.arrow_forward_ios_rounded,
+                    size: 14, color: textLight),
+                onTap: () => Navigator.pop(context, dept),
+              ),
+            );
+          }).toList(),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel',
+                  style: TextStyle(color: textMedium))),
         ],
       ),
     );
   }
 
   Future<String?> _showRejectionReasonDialog() async {
-    final TextEditingController reasonController = TextEditingController();
-
+    final controller = TextEditingController();
     return showDialog<String?>(
       context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Rejection Reason'),
+      builder: (_) => AlertDialog(
+        backgroundColor: white,
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Rejection Reason',
+            style: TextStyle(
+                color: textDark,
+                fontSize: 18,
+                fontWeight: FontWeight.bold)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('Please provide a reason for rejecting this incident:'),
+            const Text('Please provide a reason:',
+                style: TextStyle(color: textMedium)),
             const SizedBox(height: 16),
             TextField(
-              controller: reasonController,
+              controller: controller,
               maxLines: 3,
-              decoration: const InputDecoration(
-                hintText: 'Enter reason for rejection...',
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                hintText: 'Enter reason...',
+                hintStyle: const TextStyle(color: textLight),
+                filled: true,
+                fillColor: backgroundGrey,
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none),
               ),
             ),
           ],
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel',
+                  style: TextStyle(color: textMedium))),
           ElevatedButton(
-            onPressed: () => Navigator.pop(context, reasonController.text),
+            onPressed: () => Navigator.pop(context, controller.text),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: primaryRed,
+                foregroundColor: white,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10))),
             child: const Text('Submit'),
           ),
         ],
@@ -1265,439 +2292,212 @@ class _AdminDashboardState extends State<AdminDashboard>
     final departments = [
       'Edhi Foundation',
       'Chippa Ambulance',
-      'Medical Emergency'
+      'Aman Foundation'
     ];
-
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text(
-          'Assign Department',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-        ),
+      builder: (_) => AlertDialog(
+        backgroundColor: white,
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Assign Department',
+            style: TextStyle(
+                color: textDark,
+                fontSize: 18,
+                fontWeight: FontWeight.bold)),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Select department for incident ${incident.id}:',
-                style: const TextStyle(fontSize: 14),
-              ),
-              const SizedBox(height: 16),
-              ...departments.map((dept) => Container(
-                    margin: const EdgeInsets.only(bottom: 8),
+            children: departments.map((dept) {
+              final color = _orgColor(dept);
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: BoxDecoration(
+                    color: backgroundGrey,
+                    borderRadius: BorderRadius.circular(12)),
+                child: ListTile(
+                  leading: Container(
+                    padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: Colors.grey[50],
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: ListTile(
-                      leading: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.blue[100],
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          Icons.local_hospital,
-                          color: Colors.blue[700],
-                          size: 20,
-                        ),
-                      ),
-                      title: Text(
-                        dept,
-                        style: const TextStyle(fontSize: 14),
-                      ),
-                      trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-                      onTap: () {
-                        Navigator.pop(context);
-                        _assignToDepartment(incident, dept);
-                      },
-                    ),
-                  )),
-            ],
+                        color: color.withOpacity(0.1),
+                        shape: BoxShape.circle),
+                    child: Icon(_orgIcon(dept), color: color, size: 18),
+                  ),
+                  title: Text(dept,
+                      style: const TextStyle(color: textDark)),
+                  trailing: const Icon(Icons.arrow_forward_ios_rounded,
+                      size: 14, color: textLight),
+                  onTap: () {
+                    Navigator.pop(context);
+                    _assignToDepartment(incident, dept);
+                  },
+                ),
+              );
+            }).toList(),
           ),
         ),
       ),
     );
   }
 
-void _assignToDepartment(Incident incident, String department) async {
+  // ─── Action Methods ───────────────────────────────────────────────────────
+  void _approveIncident(Incident incident) async {
+  // Show simple confirmation — NO department selection
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (_) => AlertDialog(
+      backgroundColor: white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: Row(children: [
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: const BoxDecoration(color: primaryRedLight, shape: BoxShape.circle),
+          child: const Icon(Icons.check_circle_rounded, color: primaryRed, size: 20),
+        ),
+        const SizedBox(width: 12),
+        const Text('Approve Incident', style: TextStyle(color: textDark, fontSize: 18, fontWeight: FontWeight.bold)),
+      ]),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Approve this ${incident.category} incident?',
+              style: const TextStyle(color: textMedium, fontSize: 14)),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: backgroundGrey, borderRadius: BorderRadius.circular(10)),
+            child: Text(
+              'ID: ${incident.id}\nLocation: ${incident.location.address}',
+              style: const TextStyle(color: textDark, fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel', style: TextStyle(color: textMedium)),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context, true),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: primaryRed,
+            foregroundColor: white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+          child: const Text('Approve'),
+        ),
+      ],
+    ),
+  );
+
+  if (confirmed != true) return;
+
+  try {
+    final result = await AdminService.approveIncident(incident.id);
+    if (result['success'] == true) {
+      await _loadDashboardData();
+      _showSnack('✅ Incident approved successfully', successGreen);
+    } else {
+      _showSnack('❌ Error: ${result['error']}', primaryRed);
+    }
+  } catch (e) {
+    _showSnack('❌ Error: $e', primaryRed);
+  }
+}
+
+  void _rejectIncident(Incident incident) async {
+    final reason = await _showRejectionReasonDialog();
+    if (reason == null || reason.isEmpty) return;
     try {
-      print('🏢 Assigning incident ${incident.id} to $department');
-
       final result =
-          await AdminService.bulkAssignDepartment([incident.id], department);
-
+          await AdminService.rejectIncident(incident.id, reason);
       if (result['success']) {
-        setState(() {
-          // Update the incident status
-          final index = pendingIncidents.indexWhere((i) => i.id == incident.id);
-          if (index != -1) {
-            // Using the static copyWith from IncidentService
-            pendingIncidents[index] = IncidentService.copyWith(
-              incident,
-              status: 'assigned',
-            );
-          }
-          _selectedIncidents.remove(incident.id);
-        });
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Row(
-                children: [
-                  const Icon(Icons.check_circle, color: Colors.white, size: 20),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Incident ${incident.id} assigned to $department',
-                      style: const TextStyle(fontSize: 14),
-                    ),
-                  ),
-                ],
-              ),
-              backgroundColor: Colors.blue,
-              behavior: SnackBarBehavior.floating,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10)),
-            ),
-          );
-        }
-
-        print('✅ Incident ${incident.id} assigned to $department successfully');
+        await _loadDashboardData();
+        _showSnack('Incident rejected', successGreen);
       } else {
-        print('❌ Failed to assign department: ${result['error']}');
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Error: ${result['error']}'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
+        _showSnack('Error: ${result['error']}', primaryRed);
       }
     } catch (e) {
-      print('💥 Error assigning department: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error assigning department: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+      _showSnack('Error: $e', primaryRed);
     }
   }
-  void _toggleIncidentSelection(String incidentId) {
-    setState(() {
-      if (_selectedIncidents.contains(incidentId)) {
-        _selectedIncidents.remove(incidentId);
+
+  void _assignToDepartment(Incident incident, String department) async {
+    try {
+      final result =
+          await AdminService.bulkAssignDepartment([incident.id], department);
+      if (result['success']) {
+        await _loadDashboardData();
+        _showSnack('Assigned to $department', successGreen);
       } else {
-        _selectedIncidents.add(incidentId);
+        _showSnack('Error: ${result['error']}', primaryRed);
+      }
+    } catch (e) {
+      _showSnack('Error: $e', primaryRed);
+    }
+  }
+
+  void _toggleIncidentSelection(String id) {
+    setState(() {
+      if (_selectedIncidents.contains(id)) {
+        _selectedIncidents.remove(id);
+      } else {
+        _selectedIncidents.add(id);
       }
     });
   }
 
   void _handleBulkAction(String action) async {
+    if (action == 'clear') {
+      setState(() => _selectedIncidents.clear());
+      return;
+    }
     if (_selectedIncidents.isEmpty) return;
-
-    print(
-        '🔄 Processing bulk action: $action for ${_selectedIncidents.length} incidents');
-
     try {
       switch (action) {
         case 'approve':
-          final department = await _showDepartmentSelectionDialog();
-          if (department != null) {
-            final result = await AdminService.bulkApproveIncidents(
+          final dept = await _showDepartmentSelectionDialog();
+          if (dept != null) {
+            final r = await AdminService.bulkApproveIncidents(
                 _selectedIncidents,
-                department: department);
-            if (result['success']) {
-              _handleBulkActionSuccess('approved and assigned to $department');
-            } else {
-              _showBulkActionError(result['error']);
+                department: dept);
+            if (r['success']) {
+              _loadDashboardData();
+              setState(() => _selectedIncidents.clear());
+              _showSnack('Bulk approved → $dept', successGreen);
             }
           }
           break;
-
         case 'reject':
           final reason = await _showRejectionReasonDialog();
           if (reason != null && reason.isNotEmpty) {
-            final result = await AdminService.bulkRejectIncidents(
+            final r = await AdminService.bulkRejectIncidents(
                 _selectedIncidents, reason);
-            if (result['success']) {
-              _handleBulkActionSuccess('rejected');
-            } else {
-              _showBulkActionError(result['error']);
+            if (r['success']) {
+              _loadDashboardData();
+              setState(() => _selectedIncidents.clear());
+              _showSnack('Bulk rejected', successGreen);
             }
           }
           break;
-
         case 'assign':
-          final department = await _showBulkDepartmentDialog();
-          if (department != null) {
-            final result = await AdminService.bulkAssignDepartment(
-                _selectedIncidents, department);
-            if (result['success']) {
-              _handleBulkActionSuccess('assigned to $department');
-            } else {
-              _showBulkActionError(result['error']);
+          final dept = await _showDepartmentSelectionDialog();
+          if (dept != null) {
+            final r = await AdminService.bulkAssignDepartment(
+                _selectedIncidents, dept);
+            if (r['success']) {
+              _loadDashboardData();
+              setState(() => _selectedIncidents.clear());
+              _showSnack('Bulk assigned → $dept', successGreen);
             }
           }
-          break;
-
-        case 'clear':
-          setState(() => _selectedIncidents.clear());
           break;
       }
     } catch (e) {
-      print('💥 Error in bulk action: $e');
-      _showBulkActionError(e.toString());
+      _showSnack('Error: $e', primaryRed);
     }
-  }
-
-  void _handleBulkActionSuccess(String action) {
-    // Refresh the data to get updated incidents
-    _loadDashboardData();
-
-    setState(() {
-      _selectedIncidents.clear();
-    });
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content:
-            Text('Successfully $action ${_selectedIncidents.length} incidents'),
-        backgroundColor: Colors.green,
-      ),
-    );
-  }
-
-  void _showBulkActionError(String error) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Bulk action failed: $error'),
-        backgroundColor: Colors.red,
-      ),
-    );
-  }
-
-  Future<String?> _showBulkDepartmentDialog() async {
-    final departments = [
-      'Rescue 1122',
-      'Fire Brigade',
-      'Medical Emergency',
-      'Traffic Police',
-      'Bomb Disposal',
-      'K-Electric',
-    ];
-
-    return showDialog<String?>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Assign Department to Selected Incidents'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: departments
-                .map((dept) => ListTile(
-                      title: Text(dept),
-                      onTap: () => Navigator.pop(context, dept),
-                    ))
-                .toList(),
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _showSuccessDialog(
-      String title, String message, IconData icon, Color color) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: color.withOpacity(0.1),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, color: color, size: 40),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              title,
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: Colors.grey[600],
-                fontSize: 14,
-              ),
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () => Navigator.pop(context),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: color,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                child: const Text(
-                  'OK',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 15,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showNotificationsDialog(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.red[100],
-                shape: BoxShape.circle,
-              ),
-              child:
-                  Icon(Icons.notifications, color: Colors.red[600], size: 20),
-            ),
-            const SizedBox(width: 12),
-            const Text(
-              'Notifications',
-              style: TextStyle(fontSize: 18),
-            ),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _buildNotificationItem(
-                'High Priority Incidents',
-                '$pendingReview incidents require immediate attention',
-                Icons.warning,
-                Colors.red,
-                'Just now',
-              ),
-              _buildNotificationItem(
-                'System Update',
-                'Dashboard data refreshed successfully',
-                Icons.update,
-                Colors.blue,
-                '5 min ago',
-              ),
-              _buildNotificationItem(
-                'New Reports',
-                '${pendingIncidents.length} new incident reports submitted',
-                Icons.description,
-                Colors.orange,
-                '15 min ago',
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(
-              'Close',
-              style: TextStyle(
-                color: Colors.red[600],
-                fontWeight: FontWeight.w600,
-                fontSize: 14,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNotificationItem(
-      String title, String subtitle, IconData icon, Color color, String time) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.grey[50],
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey[200]!),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: color.withOpacity(0.1),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: color, size: 18),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  subtitle,
-                  style: TextStyle(
-                    color: Colors.grey[600],
-                    fontSize: 12,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  time,
-                  style: TextStyle(
-                    color: Colors.grey[400],
-                    fontSize: 10,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
   }
 
   void _handleMenuSelection(String value) {
@@ -1706,108 +2506,61 @@ void _assignToDepartment(Incident incident, String department) async {
         _showAnalyticsDialog();
         break;
       case 'export':
-        _exportData();
+        _showSnack('Export coming soon...', const Color(0xFF1565C0));
         break;
       case 'settings':
-        _showSystemSettings();
+        showDialog(
+          context: context,
+          builder: (_) => AlertDialog(
+            backgroundColor: white,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20)),
+            title: const Text('Settings'),
+            content: const Text(
+                'System settings will be available in the next update.'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Close',
+                      style: TextStyle(color: primaryRed))),
+            ],
+          ),
+        );
         break;
     }
   }
 
-  void _showAnalyticsDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('System Analytics'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildAnalyticsItem('Total Incidents', totalReports.toString()),
-              _buildAnalyticsItem('Pending Review', pendingReview.toString()),
-              _buildAnalyticsItem('Avg Response Time',
-                  '${avgResponseTime.toStringAsFixed(1)} minutes'),
-              _buildAnalyticsItem(
-                  'Success Rate', '${_calculateSuccessRate()}%'),
-              _buildAnalyticsItem(
-                  'Active Departments', '${departmentStats.length}'),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
+  void _showSnack(String message, Color color) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(message, style: const TextStyle(color: white)),
+      backgroundColor: color,
+      behavior: SnackBarBehavior.floating,
+      shape:
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ));
   }
 
-  Widget _buildAnalyticsItem(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: const TextStyle(fontWeight: FontWeight.w500),
-          ),
-          Text(
-            value,
-            style: const TextStyle(fontWeight: FontWeight.bold),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _exportData() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Export feature coming soon...'),
-        backgroundColor: Colors.blue,
-      ),
-    );
-  }
-
-  void _showSystemSettings() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('System Settings'),
-        content: const Text(
-            'System settings configuration will be available in the next update.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // Utility Methods
+  // ─── Utility ──────────────────────────────────────────────────────────────
   int _calculateSuccessRate() {
     if (totalReports == 0) return 0;
-    double successRate = (completedReports / totalReports) * 100;
-    return successRate.round();
+    return ((completedReports / totalReports) * 100).round();
   }
 
-  int _getActiveUsers() {
-    if (userStats.isEmpty) return 0;
-    return userStats.fold<int>(
-        0, (sum, stat) => sum + ((stat['active'] ?? 0) as int));
+  String _getGreeting() {
+    final h = DateTime.now().hour;
+    if (h < 12) return 'Good Morning';
+    if (h < 17) return 'Good Afternoon';
+    return 'Good Evening';
   }
+
+  String _getFormattedDate() =>
+      DateFormat('EEEE, MMMM d, yyyy').format(DateTime.now());
 
   Timer? _debounceTimer;
   void _debounceSearch() {
     _debounceTimer?.cancel();
-    _debounceTimer = Timer(const Duration(milliseconds: 500), () {
-      _loadIncidentsWithFilters();
-    });
+    _debounceTimer =
+        Timer(const Duration(milliseconds: 500), _loadIncidentsWithFilters);
   }
 }

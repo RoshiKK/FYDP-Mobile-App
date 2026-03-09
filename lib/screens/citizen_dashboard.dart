@@ -7,7 +7,9 @@ import 'package:incident_reporting_app/services/navigation_service.dart';
 import 'package:incident_reporting_app/constants/route_names.dart';
 import 'package:incident_reporting_app/models/incident_model.dart';
 import 'package:intl/intl.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+// import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:incident_reporting_app/provider/auth_provider.dart';
 import 'package:provider/provider.dart';
 // Note: Add google_maps_flutter to pubspec.yaml
@@ -47,11 +49,16 @@ class _CitizenDashboardScreenState extends State<CitizenDashboardScreen>
   late Animation<double> _fadeAnim;
 
   // Map Controller
-  GoogleMapController? _mapController;
-  final Set<Marker> _mapMarkers = {};
-  final Set<Polyline> _mapPolylines = {};
-  static const LatLng _defaultLocation = LatLng(24.8607, 67.0011); // Karachi
-  bool _isMapReady = false;
+  // GoogleMapController? _mapController;
+  // final Set<Marker> _mapMarkers = {};
+  // final Set<Polyline> _mapPolylines = {};
+  // static const LatLng _defaultLocation = LatLng(24.8607, 67.0011); // Karachi
+  // bool _isMapReady = false;
+
+final MapController _mapController = MapController();
+List<Marker> _mapMarkers = [];
+List<Polyline> _mapPolylines = [];
+static const LatLng _defaultLocation = LatLng(24.8607, 67.0011);
 
   @override
   void initState() {
@@ -67,7 +74,7 @@ class _CitizenDashboardScreenState extends State<CitizenDashboardScreen>
 
   @override
   void dispose() {
-    _mapController?.dispose();
+    _mapController.dispose();
     _animController.dispose();
     super.dispose();
   }
@@ -115,92 +122,110 @@ class _CitizenDashboardScreenState extends State<CitizenDashboardScreen>
     }
   }
   void _setupJourneyMap() {
-    if (_activeCase == null) return;
-    
-    // Mock data for demonstration
-    final incidentLoc = LatLng(
-      _activeCase['location']?['coordinates']?[1] ?? 24.8607,
-      _activeCase['location']?['coordinates']?[0] ?? 67.0011,
-    );
-    
-    // Simulated ambulance position (slightly ahead on route)
-    final ambulanceLoc = LatLng(
-      incidentLoc.latitude + 0.01,
-      incidentLoc.longitude + 0.005,
-    );
-    
-    // Simulated hospital
-    final hospitalLoc = LatLng(
-      incidentLoc.latitude + 0.02,
-      incidentLoc.longitude + 0.01,
-    );
-    
-    // Create polyline points (simulated route)
-    final List<LatLng> routePoints = [
-      incidentLoc,
-      LatLng(incidentLoc.latitude + 0.005, incidentLoc.longitude + 0.002),
-      LatLng(incidentLoc.latitude + 0.01, incidentLoc.longitude + 0.004),
-      LatLng(incidentLoc.latitude + 0.015, incidentLoc.longitude + 0.007),
-      hospitalLoc,
+  if (_activeCase == null) return;
+
+  final incidentLoc = LatLng(
+    _activeCase['location']?['coordinates']?[1] ?? 24.8607,
+    _activeCase['location']?['coordinates']?[0] ?? 67.0011,
+  );
+
+  final ambulanceLoc = LatLng(
+    incidentLoc.latitude + 0.01,
+    incidentLoc.longitude + 0.005,
+  );
+
+  final hospitalLoc = LatLng(
+    incidentLoc.latitude + 0.02,
+    incidentLoc.longitude + 0.01,
+  );
+
+  final List<LatLng> routePoints = [
+    incidentLoc,
+    LatLng(incidentLoc.latitude + 0.005, incidentLoc.longitude + 0.002),
+    LatLng(incidentLoc.latitude + 0.01,  incidentLoc.longitude + 0.004),
+    LatLng(incidentLoc.latitude + 0.015, incidentLoc.longitude + 0.007),
+    hospitalLoc,
+  ];
+
+  setState(() {
+    _mapMarkers = [
+      // 🔴 Incident
+      Marker(
+        point: incidentLoc,
+        width: 40,
+        height: 40,
+        child: const Icon(Icons.location_on_rounded,
+            color: Color(0xFFC62828), size: 36),
+      ),
+      // 🔵 Ambulance
+      Marker(
+        point: ambulanceLoc,
+        width: 40,
+        height: 40,
+        child: Container(
+          padding: const EdgeInsets.all(6),
+          decoration: const BoxDecoration(
+            color: Color(0xFF1565C0),
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(Icons.local_hospital_rounded,
+              color: Colors.white, size: 18),
+        ),
+      ),
+      // 🟢 Hospital
+      Marker(
+        point: hospitalLoc,
+        width: 40,
+        height: 40,
+        child: Container(
+          padding: const EdgeInsets.all(6),
+          decoration: const BoxDecoration(
+            color: Color(0xFF2E7D32),
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(Icons.local_hospital_rounded,
+              color: Colors.white, size: 18),
+        ),
+      ),
     ];
-    
-    _mapMarkers.clear();
-    _mapMarkers.addAll([
-      Marker(
-        markerId: const MarkerId('incident'),
-        position: incidentLoc,
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
-        infoWindow: const InfoWindow(title: 'Incident Location'),
-      ),
-      Marker(
-        markerId: const MarkerId('ambulance'),
-        position: ambulanceLoc,
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
-        infoWindow: const InfoWindow(title: 'Ambulance'),
-      ),
-      Marker(
-        markerId: const MarkerId('hospital'),
-        position: hospitalLoc,
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueGreen),
-        infoWindow: const InfoWindow(title: 'Destination Hospital'),
-      ),
-    ]);
-    
-    _mapPolylines.clear();
-    _mapPolylines.add(
+
+    _mapPolylines = [
       Polyline(
-        polylineId: const PolylineId('route'),
         points: routePoints,
-        color: primaryRed,
-        width: 4,
-        patterns: [PatternItem.dash(20), PatternItem.gap(10)],
+        color: const Color(0xFFC62828),
+        strokeWidth: 4,
+        isDotted: true,
+      ),
+    ];
+  });
+
+  // Animate camera to fit all points
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    final bounds = LatLngBounds.fromPoints(routePoints);
+    _mapController.fitCamera(
+      CameraFit.bounds(
+        bounds: bounds,
+        padding: const EdgeInsets.all(50),
       ),
     );
-    
-    setState(() {});
-    
-    // Animate camera to fit route
-    _fitCameraToRoute(routePoints);
-  }
+  });
+}
 
   void _fitCameraToRoute(List<LatLng> points) {
-    if (points.isEmpty || _mapController == null) return;
-    
-    double minLat = points.map((p) => p.latitude).reduce((a, b) => a < b ? a : b);
-    double maxLat = points.map((p) => p.latitude).reduce((a, b) => a > b ? a : b);
-    double minLng = points.map((p) => p.longitude).reduce((a, b) => a < b ? a : b);
-    double maxLng = points.map((p) => p.longitude).reduce((a, b) => a > b ? a : b);
-    
-    _mapController?.animateCamera(
-      CameraUpdate.newLatLngBounds(
-        LatLngBounds(
-          southwest: LatLng(minLat - 0.01, minLng - 0.01),
-          northeast: LatLng(maxLat + 0.01, maxLng + 0.01),
-        ),
-        50,
+  if (points.isEmpty) return;
+
+  final bounds = LatLngBounds.fromPoints(points);
+
+  _mapController.fitCamera(
+    CameraFit.bounds(
+      bounds: LatLngBounds(
+        LatLng(bounds.south - 0.01, bounds.west - 0.01),
+        LatLng(bounds.north + 0.01, bounds.east + 0.01),
       ),
-    );
-  }
+      padding: const EdgeInsets.all(50),
+    ),
+  );
+}
 
   String _getGreeting() {
     final hour = DateTime.now().hour;
@@ -681,28 +706,27 @@ SliverAppBar _buildAppBar() {
               border: Border.all(color: borderLight),
             ),
             child: ClipRRect(
-              child: GoogleMap(
-                initialCameraPosition: const CameraPosition(
-                  target: _defaultLocation,
-                  zoom: 12,
-                ),
-                markers: _mapMarkers,
-                polylines: _mapPolylines,
-                onMapCreated: (controller) {
-                  _mapController = controller;
-                  _isMapReady = true;
-                  if (_activeCase != null) {
-                    _setupJourneyMap();
-                  }
-                },
-                myLocationEnabled: false,
-                zoomControlsEnabled: false,
-                compassEnabled: false,
-                indoorViewEnabled: false,
-                mapToolbarEnabled: false,
-                padding: const EdgeInsets.only(bottom: 30),
-              ),
-            ),
+  borderRadius: BorderRadius.zero,
+  child: FlutterMap(
+    mapController: _mapController,
+    options: const MapOptions(
+      initialCenter: _defaultLocation,
+      initialZoom: 13,
+    ),
+    children: [
+      // OpenStreetMap tile layer — FREE, no API key
+      TileLayer(
+        urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+        userAgentPackageName: 'com.example.incident_reporting_app',
+        maxZoom: 19,
+      ),
+      // Route polyline
+      PolylineLayer(polylines: _mapPolylines),
+      // Markers
+      MarkerLayer(markers: _mapMarkers),
+    ],
+  ),
+),
           ),
           
           // Journey Timeline
