@@ -1,16 +1,31 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:shimmer/shimmer.dart';
 import 'package:lottie/lottie.dart';
+import 'package:intl/intl.dart';
 import 'package:incident_reporting_app/models/incident_model.dart';
 import 'package:incident_reporting_app/constants/route_names.dart';
 import 'package:incident_reporting_app/services/navigation_service.dart';
 import 'package:incident_reporting_app/services/hospital_service.dart';
 import 'package:incident_reporting_app/services/dashboard_service.dart';
 import 'package:incident_reporting_app/services/auth_service.dart';
+import 'package:incident_reporting_app/services/socket_service.dart';
 import 'package:incident_reporting_app/widgets/incident_card.dart';
+
+// ─── Theme Constants (Unified Red & White — same as Admin/Department) ─────────
+const Color primaryRed = Color(0xFFC62828);
+const Color primaryRedLight = Color(0xFFFFEBEE);
+const Color white = Colors.white;
+const Color backgroundGrey = Color(0xFFF5F5F5);
+const Color textDark = Color(0xFF212121);
+const Color textMedium = Color(0xFF757575);
+const Color textLight = Color(0xFF9E9E9E);
+const Color borderLight = Color(0xFFEEEEEE);
+const Color successGreen = Color(0xFF2E7D32);
+const Color warningOrange = Color(0xFFE65100);
 
 class MainHospitalScreen extends StatefulWidget {
   const MainHospitalScreen({super.key});
@@ -21,8 +36,8 @@ class MainHospitalScreen extends StatefulWidget {
 
 class _MainHospitalScreenState extends State<MainHospitalScreen>
     with TickerProviderStateMixin {
-  late AnimationController _refreshController;
   late AnimationController _pulseController;
+  late AnimationController _animController;
 
   bool _isLoading = true;
   int _selectedTabIndex = 0;
@@ -36,53 +51,59 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
   Map<String, dynamic>? currentUser;
   String? _hospitalName;
 
-  // Computed getters for statistics
+  // Computed getters
   int get incomingCases => incomingIncidents.length;
   int get admittedCases => admittedIncidents.length;
   int get dischargedCases => dischargedIncidents.length;
   int get totalCases => incomingCases + admittedCases + dischargedCases;
-  List<dynamic> get hospitalStatsList => hospitalStats['hospitalStats'] ?? [];
+  int get availableBeds => hospitalStats['availableBeds'] ?? 45;
+  int get occupiedBeds => hospitalStats['occupiedBeds'] ?? 78;
+  int get totalBeds => availableBeds + occupiedBeds;
+  bool get hasAlerts => incomingCases > 3;
+
   String get displayHospitalName =>
       _hospitalName ?? hospitalStats['hospitalName'] ?? 'Hospital';
-
-  // Add these new getters for the dashboard data
-  int get incomingCasesFromStats => hospitalStats['incomingCases'] ?? 0;
-  int get receivedCasesFromStats => hospitalStats['receivedCases'] ?? 0;
-  List<dynamic> get incomingIncidentsList =>
-      hospitalStats['incomingIncidents'] ?? [];
 
   @override
   void initState() {
     super.initState();
-    _refreshController = AnimationController(
-      duration: const Duration(milliseconds: 1000),
-      vsync: this,
-    );
+    
+    SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+      statusBarColor: primaryRed,
+      statusBarIconBrightness: Brightness.light,
+    ));
+
     _pulseController = AnimationController(
       duration: const Duration(seconds: 2),
       vsync: this,
     )..repeat();
 
+    _animController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    );
+
     _initializeHospitalData();
+    _initSocketListeners();
+  }
+
+  void _initSocketListeners() {
+    SocketService.onIncidentUpdated((data) {
+      print('🏥 Incident updated: $data');
+      if (mounted) _loadHospitalData();
+    });
+
+    SocketService.onDriverAssigned((data) {
+      print('🚑 Driver assigned to incident: $data');
+      if (mounted) _loadHospitalData();
+    });
   }
 
   Future<void> _initializeHospitalData() async {
     print('🏥 Initializing hospital data...');
-
-    // STEP 1: Debug current situation
-    print('=== STEP 1: Debugging current situation ===');
-    await HospitalService.debugHospitalQuery();
-
-    // STEP 2: Fix existing data
-    print('=== STEP 2: Fixing hospital status ===');
+    
     await HospitalService.fixHospitalStatus();
-
-    // STEP 3: Load current user (renumbered)
-    print('=== STEP 3: Loading current user ===');
     await _loadCurrentUser();
-
-    // STEP 4: Load the actual data (renumbered)
-    print('=== STEP 4: Loading hospital data ===');
     await _loadHospitalData();
 
     print('✅ Hospital data initialization complete');
@@ -104,69 +125,55 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
   }
 
   Future<void> _loadHospitalData() async {
-  setState(() => _isLoading = true);
+    setState(() => _isLoading = true);
 
-  try {
-    print('🏥 Loading hospital data...');
+    try {
+      print('🏥 Loading hospital data...');
+      final incidentsResult = await HospitalService.getHospitalIncidents();
 
-    final incidentsResult = await HospitalService.getHospitalIncidents();
+      if (incidentsResult['success']) {
+        dynamic incidentsData = incidentsResult['data'];
+        
+        setState(() {
+          if (incidentsData is Map) {
+            final incoming = incidentsData['incoming'] ?? [];
+            final admitted = incidentsData['admitted'] ?? [];
+            final discharged = incidentsData['discharged'] ?? [];
 
-    if (incidentsResult['success']) {
-      dynamic incidentsData = incidentsResult['data'];
-      print('📊 PROCESSED INCIDENTS DATA TYPE: ${incidentsData.runtimeType}');
+            incomingIncidents = (incoming as List)
+                .map((item) => Incident.fromJson(item))
+                .toList();
+            admittedIncidents = (admitted as List)
+                .map((item) => Incident.fromJson(item))
+                .toList();
+            dischargedIncidents = (discharged as List)
+                .map((item) => Incident.fromJson(item))
+                .toList();
+
+            print('✅ Loaded: Incoming=${incomingIncidents.length}, Admitted=${admittedIncidents.length}, Discharged=${dischargedIncidents.length}');
+          }
+        });
+      }
+
+      final statsResult = await DashboardService.getHospitalStats();
+      if (statsResult['success']) {
+        setState(() {
+          hospitalStats = statsResult['data'] ?? {};
+        });
+      }
       
-      setState(() {
-        if (incidentsData is Map) {
-          // FIXED: Direct access to the arrays
-          final incoming = incidentsData['incoming'] ?? [];
-          final admitted = incidentsData['admitted'] ?? [];
-          final discharged = incidentsData['discharged'] ?? [];
-
-          print('📊 Raw counts - Incoming: ${incoming.length}, Admitted: ${admitted.length}, Discharged: ${discharged.length}');
-
-          incomingIncidents = (incoming as List)
-              .map((item) => Incident.fromJson(item))
-              .toList();
-          admittedIncidents = (admitted as List)
-              .map((item) => Incident.fromJson(item))
-              .toList();
-          dischargedIncidents = (discharged as List)
-              .map((item) => Incident.fromJson(item))
-              .toList();
-
-          print('✅ Fixed: Incoming=${incomingIncidents.length}, Admitted=${admittedIncidents.length}, Discharged=${dischargedIncidents.length}');
-        } else {
-          print('❌ Incidents data is not a Map: ${incidentsData.runtimeType}');
-          // Fallback to empty lists
-          incomingIncidents = [];
-          admittedIncidents = [];
-          dischargedIncidents = [];
-        }
-      });
-    } else {
-      print('❌ Failed to get hospital incidents: ${incidentsResult['error']}');
+      _animController.forward(from: 0);
+    } catch (e) {
+      print('❌ Error loading hospital data: $e');
+    } finally {
+      setState(() => _isLoading = false);
     }
-
-    // Load dashboard stats
-    final statsResult = await DashboardService.getHospitalStats();
-    if (statsResult['success']) {
-      setState(() {
-        hospitalStats = statsResult['data'] ?? {};
-        print('📊 Dashboard stats loaded');
-      });
-    }
-  } catch (e) {
-    print('❌ Error loading hospital data: $e');
-    print('❌ Stack trace: ${e.toString()}');
-  } finally {
-    setState(() => _isLoading = false);
   }
-}
 
   @override
   void dispose() {
-    _refreshController.dispose();
     _pulseController.dispose();
+    _animController.dispose();
     super.dispose();
   }
 
@@ -175,7 +182,7 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
     return DefaultTabController(
       length: 3,
       child: Scaffold(
-        backgroundColor: Colors.grey[50],
+        backgroundColor: backgroundGrey,
         appBar: _buildAppBar(context),
         body: _isLoading ? _buildShimmerLoading() : _buildBody(),
         floatingActionButton: _buildFloatingActionButton(),
@@ -184,215 +191,612 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
   }
 
   PreferredSizeWidget _buildAppBar(BuildContext context) {
-  return AppBar(
-    elevation: 0,
-    backgroundColor: Colors.white,
-    leading: IconButton(
-      icon: const Icon(Icons.arrow_back, color: Colors.black87),
-      onPressed: () =>
-          NavigationService.navigateWithReplacement(RouteNames.roleSelection),
-    ),
-    title: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'Hospital Dashboard',
-          style: TextStyle(
-            color: Colors.black87,
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        Text(
-          displayHospitalName,
-          style: TextStyle(
-            color: Colors.grey[600],
-            fontSize: 12,
-          ),
-        ),
-      ],
-    ),
-    actions: [
-      Stack(
+    return AppBar(
+      elevation: 0,
+      backgroundColor: primaryRed,
+      leading: IconButton(
+        icon: const Icon(Icons.arrow_back, color: white),
+        onPressed: () =>
+            NavigationService.navigateWithReplacement(RouteNames.roleSelection),
+      ),
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          IconButton(
-            icon: const Icon(Icons.notifications, color: Colors.black87),
-            onPressed: () => _showNotificationsDialog(context),
-          ),
-          if (incomingCases > 0)
-            Positioned(
-              right: 8,
-              top: 8,
-              child: Container(
-                padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  color: Colors.red,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                constraints: const BoxConstraints(
-                  minWidth: 16,
-                  minHeight: 16,
-                ),
-                child: Text(
-                  '$incomingCases',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ),
+          const Text(
+            'Hospital Dashboard',
+            style: TextStyle(
+              color: white,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
             ),
+          ),
+          Text(
+            displayHospitalName,
+            style: TextStyle(
+              color: white.withOpacity(0.9),
+              fontSize: 11,
+            ),
+          ),
         ],
       ),
-      IconButton(
-        icon: const Icon(Icons.settings, color: Colors.black87),
-        onPressed: () => _showSettingsDialog(),
-      ),
-    ],
-    bottom: TabBar(
-      isScrollable: true, // ← ADD THIS: Allows horizontal scrolling for tabs
-      labelPadding: const EdgeInsets.symmetric(horizontal: 8), // ← Reduce padding
-      onTap: (index) => setState(() => _selectedTabIndex = index),
-      labelColor: Colors.blue[600]!,
-      unselectedLabelColor: Colors.grey[600],
-      indicatorColor: Colors.blue[600]!,
-      labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600), // ← Smaller font
-      unselectedLabelStyle: const TextStyle(fontSize: 12), // ← Smaller font
-      tabs: [
-        Tab(
-          child: Row(
-            mainAxisSize: MainAxisSize.min, // ← Ensure minimal size
-            children: [
-              const Text('Incoming'),
-              if (incomingIncidents.isNotEmpty) ...[
-                const SizedBox(width: 4), // ← Reduced spacing
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2), // ← Smaller padding
+      actions: [
+        Stack(
+          children: [
+            IconButton(
+              icon: const Icon(Icons.notifications_none_rounded,
+                  color: white, size: 26),
+              onPressed: () => _showNotificationsDialog(context),
+            ),
+            if (incomingCases > 0)
+              Positioned(
+                right: 8,
+                top: 8,
+                child: Container(
+                  padding: const EdgeInsets.all(2),
                   decoration: BoxDecoration(
-                    color: Colors.orange[600],
-                    borderRadius: BorderRadius.circular(8),
+                    color: warningOrange,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: white, width: 1.5),
+                  ),
+                  child: Text(
+                    '$incomingCases',
+                    style: const TextStyle(
+                      color: white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        PopupMenuButton<String>(
+          icon: const Icon(Icons.more_vert, color: white),
+          onSelected: _handleMenuSelection,
+          itemBuilder: (_) => [
+            const PopupMenuItem(
+                value: 'analytics',
+                child: Row(children: [
+                  Icon(Icons.analytics_rounded, size: 20, color: primaryRed),
+                  SizedBox(width: 8),
+                  Text('Analytics')
+                ])),
+            const PopupMenuItem(
+                value: 'export',
+                child: Row(children: [
+                  Icon(Icons.download_rounded, size: 20, color: successGreen),
+                  SizedBox(width: 8),
+                  Text('Export Data')
+                ])),
+            const PopupMenuItem(
+                value: 'settings',
+                child: Row(children: [
+                  Icon(Icons.settings_rounded, size: 20, color: textMedium),
+                  SizedBox(width: 8),
+                  Text('Settings')
+                ])),
+          ],
+        ),
+      ],
+      bottom: TabBar(
+        onTap: (index) => setState(() => _selectedTabIndex = index),
+        labelColor: white,
+        unselectedLabelColor: white.withOpacity(0.7),
+        indicatorColor: white,
+        indicatorWeight: 3,
+        labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        tabs: [
+          Tab(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Incoming'),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: white.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
                     '${incomingIncidents.length}',
                     style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 8, // ← Smaller font
+                      color: white,
+                      fontSize: 10,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                 ),
               ],
-            ],
+            ),
           ),
-        ),
-        Tab(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('Admitted'),
-              if (admittedIncidents.isNotEmpty) ...[
-                const SizedBox(width: 4),
+          Tab(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Admitted'),
+                const SizedBox(width: 6),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
-                    color: Colors.blue[600],
-                    borderRadius: BorderRadius.circular(8),
+                    color: white.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
                     '${admittedIncidents.length}',
                     style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 8,
+                      color: white,
+                      fontSize: 10,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                 ),
               ],
-            ],
+            ),
           ),
-        ),
-        Tab(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('Discharged'),
-              if (dischargedIncidents.isNotEmpty) ...[
-                const SizedBox(width: 4),
+          Tab(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Discharged'),
+                const SizedBox(width: 6),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
-                    color: Colors.green[600],
-                    borderRadius: BorderRadius.circular(8),
+                    color: white.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
                     '${dischargedIncidents.length}',
                     style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 8,
+                      color: white,
+                      fontSize: 10,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                 ),
               ],
-            ],
+            ),
           ),
-        ),
-      ],
-    ),
-  );
-}
+        ],
+      ),
+    );
+  }
 
   Widget _buildBody() {
+    return RefreshIndicator(
+      color: primaryRed,
+      backgroundColor: white,
+      onRefresh: _loadHospitalData,
+      child: CustomScrollView(
+        physics: const BouncingScrollPhysics(
+          decelerationRate: ScrollDecelerationRate.fast,
+        ),
+        slivers: [
+          SliverToBoxAdapter(child: _buildHospitalGreeting()),
+          SliverToBoxAdapter(child: _buildStatisticsSection()),
+          SliverToBoxAdapter(child: _buildQuickActions()),
+          SliverToBoxAdapter(child: _buildSearchFilterBar()),
+          SliverToBoxAdapter(child: _buildTabSelector()),
+          SliverFillRemaining(
+            child: TabBarView(
+              children: [
+                _buildIncomingTab(),
+                _buildAdmittedTab(),
+                _buildDischargedTab(),
+              ],
+            ),
+          ),
+          const SliverToBoxAdapter(child: SizedBox(height: 80)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHospitalGreeting() {
+    return Container(
+      margin: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(0.03),
+              blurRadius: 10,
+              offset: const Offset(0, 4))
+        ],
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(_getGreeting(),
+                    style: const TextStyle(color: textMedium, fontSize: 14)),
+                const SizedBox(height: 4),
+                const Text('Hospital Operations',
+                    style: TextStyle(
+                        color: textDark,
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold)),
+                const SizedBox(height: 4),
+                Text(_getFormattedDate(),
+                    style: const TextStyle(color: textLight, fontSize: 12)),
+              ],
+            ),
+          ),
+          if (hasAlerts)
+            AnimatedBuilder(
+              animation: _pulseController,
+              builder: (context, child) => Transform.scale(
+                scale: 1.0 + 0.08 * _pulseController.value,
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: primaryRedLight,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: const Icon(Icons.warning_amber_rounded,
+                      color: primaryRed, size: 28),
+                ),
+              ),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: primaryRedLight,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: const Icon(Icons.local_hospital_rounded,
+                  color: primaryRed, size: 28),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatisticsSection() {
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'HOSPITAL OVERVIEW',
+            style: TextStyle(
+              color: textLight,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.5,
+            ),
+          ),
+          const SizedBox(height: 12),
+          GridView.count(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisCount: 4,
+            childAspectRatio: 0.9,
+            crossAxisSpacing: 10,
+            mainAxisSpacing: 10,
+            children: [
+              _buildStatCard('Total', totalCases.toString(),
+                  Icons.people_rounded, primaryRed),
+              _buildStatCard('Incoming', incomingCases.toString(),
+                  Icons.emergency_rounded, warningOrange),
+              _buildStatCard('Admitted', admittedCases.toString(),
+                  Icons.medical_services_rounded, Colors.blue),
+              _buildStatCard('Discharged', dischargedCases.toString(),
+                  Icons.check_circle_rounded, successGreen),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _buildBedAvailabilityCard(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatCard(
+      String title, String value, IconData icon, Color color) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.grey.withOpacity(0.1),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: color.withOpacity(0.1),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, color: color, size: 16),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: color,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 9,
+              color: textLight,
+              fontWeight: FontWeight.w500,
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    ).animate().fadeIn(delay: const Duration(milliseconds: 100));
+  }
+
+  Widget _buildBedAvailabilityCard() {
+    final occupancyRate = totalBeds > 0 ? (occupiedBeds / totalBeds * 100).round() : 0;
+    
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.grey.withOpacity(0.1),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'BED AVAILABILITY',
+            style: TextStyle(
+              color: textLight,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.5,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              _buildBedStat('Available', availableBeds.toString(),
+                  successGreen, Icons.bed_rounded),
+              _buildBedStat('Occupied', occupiedBeds.toString(),
+                  primaryRed, Icons.person_rounded),
+              _buildBedStat('Total', totalBeds.toString(),
+                  textDark, Icons.hotel_rounded),
+            ],
+          ),
+          const SizedBox(height: 12),
+          LinearProgressIndicator(
+            value: occupiedBeds / (totalBeds > 0 ? totalBeds : 1),
+            backgroundColor: primaryRedLight,
+            valueColor: AlwaysStoppedAnimation<Color>(
+              occupancyRate > 85 ? warningOrange : successGreen,
+            ),
+            minHeight: 8,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '$occupancyRate% Occupancy Rate',
+            style: TextStyle(
+              color: occupancyRate > 85 ? warningOrange : successGreen,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBedStat(String label, String value, Color color, IconData icon) {
     return Column(
       children: [
-        // Statistics Section - Fixed height to prevent overflow
-        SizedBox(
-          height: 180, // Fixed height
-          child: _buildStatisticsSection(),
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: color.withOpacity(0.1),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(icon, color: color, size: 18),
         ),
-
-        // Search and Filter Bar
-        _buildSearchFilterBar(),
-
-        // Main Content - Use Expanded with proper constraints
-        Expanded(
-          child: TabBarView(
-            children: [
-              _buildIncomingTab(),
-              _buildAdmittedTab(),
-              _buildDischargedTab(),
-            ],
+        const SizedBox(height: 4),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+            color: color,
+          ),
+        ),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 10,
+            color: textLight,
           ),
         ),
       ],
     );
   }
 
+  Widget _buildQuickActions() {
+    return Container(
+      margin: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(0.03),
+              blurRadius: 10,
+              offset: const Offset(0, 4))
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('QUICK ACTIONS',
+              style: TextStyle(
+                  color: textLight,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5)),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              _buildActionButton(
+                icon: Icons.emergency_rounded,
+                label: 'Incoming',
+                count: incomingCases,
+                isActive: _selectedTabIndex == 0,
+                onTap: () => _tabController?.animateTo(0),
+              ),
+              const SizedBox(width: 12),
+              _buildActionButton(
+                icon: Icons.medical_services_rounded,
+                label: 'Admitted',
+                count: admittedCases,
+                isActive: _selectedTabIndex == 1,
+                onTap: () => _tabController?.animateTo(1),
+              ),
+              const SizedBox(width: 12),
+              _buildActionButton(
+                icon: Icons.check_circle_rounded,
+                label: 'Discharged',
+                count: dischargedCases,
+                isActive: _selectedTabIndex == 2,
+                onTap: () => _tabController?.animateTo(2),
+              ),
+              const SizedBox(width: 12),
+              _buildActionButton(
+                icon: Icons.analytics_rounded,
+                label: 'Stats',
+                count: null,
+                isActive: false,
+                onTap: () => _showAnalyticsDialog(),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  TabController? get _tabController => DefaultTabController.of(context);
+
+  Widget _buildActionButton({
+    required IconData icon,
+    required String label,
+    int? count,
+    required bool isActive,
+    VoidCallback? onTap,
+  }) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          decoration: BoxDecoration(
+            color: isActive ? primaryRedLight : backgroundGrey,
+            borderRadius: BorderRadius.circular(12),
+            border: isActive ? Border.all(color: primaryRed, width: 1) : null,
+          ),
+          child: Column(
+            children: [
+              Icon(icon,
+                  color: isActive ? primaryRed : textMedium, size: 22),
+              const SizedBox(height: 4),
+              Text(label,
+                  style: TextStyle(
+                      color: isActive ? primaryRed : textMedium,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600)),
+              if (count != null)
+                Container(
+                  margin: const EdgeInsets.only(top: 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: isActive ? primaryRed : textLight,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '$count',
+                    style: const TextStyle(
+                      color: white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildSearchFilterBar() {
     return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       padding: const EdgeInsets.all(16),
-      color: Colors.white,
+      decoration: BoxDecoration(
+        color: white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withOpacity(0.03),
+              blurRadius: 8,
+              offset: const Offset(0, 2))
+        ],
+      ),
       child: Row(
         children: [
           Expanded(
             child: Container(
               decoration: BoxDecoration(
-                color: Colors.grey[50],
+                color: backgroundGrey,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.grey[300]!),
+                border: Border.all(color: borderLight),
               ),
               child: TextField(
                 decoration: InputDecoration(
                   hintText: 'Search patients...',
+                  hintStyle:
+                      const TextStyle(color: textLight, fontSize: 13),
                   border: InputBorder.none,
-                  prefixIcon: Icon(Icons.search, color: Colors.grey[500]),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                  prefixIcon: const Icon(Icons.search_rounded,
+                      color: textLight, size: 20),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 16),
                 ),
-                onChanged: (value) {
-                  setState(() => _searchQuery = value);
-                },
+                style: const TextStyle(fontSize: 13, color: textDark),
+                onChanged: (value) => setState(() => _searchQuery = value),
               ),
             ),
           ),
@@ -401,17 +805,16 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
             icon: Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: Colors.grey[50],
+                color: backgroundGrey,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.grey[300]!),
+                border: Border.all(color: borderLight),
               ),
-              child: const Icon(Icons.filter_list, size: 20),
+              child: const Icon(Icons.filter_list_rounded,
+                  size: 20, color: textDark),
             ),
-            onSelected: (value) {
-              setState(() => _selectedFilter = value);
-            },
-            itemBuilder: (context) => [
-              const PopupMenuItem(value: 'all', child: Text('All Patients')),
+            onSelected: (value) => setState(() => _selectedFilter = value),
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'all', child: Text('All')),
               const PopupMenuItem(value: 'urgent', child: Text('Urgent')),
               const PopupMenuItem(value: 'stable', child: Text('Stable')),
               const PopupMenuItem(value: 'critical', child: Text('Critical')),
@@ -422,57 +825,40 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
     );
   }
 
-  Widget _buildStatisticsSection() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildTabSelector() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Row(
         children: [
-          const Text(
-            'Hospital Overview',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-              color: Colors.black87,
-            ),
+          Text(
+            _selectedTabIndex == 0
+                ? 'INCOMING PATIENTS'
+                : _selectedTabIndex == 1
+                    ? 'ADMITTED PATIENTS'
+                    : 'DISCHARGED PATIENTS',
+            style: const TextStyle(
+                color: textLight,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.5),
           ),
-          const SizedBox(height: 12),
-          // Use actual data from both local state and API
-          SizedBox(
-            height: 100,
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _buildStatCard(
-                    'Total Today',
-                    totalCases.toString(),
-                    Icons.local_hospital,
-                    Colors.blue,
-                  ),
-                  const SizedBox(width: 12),
-                  _buildStatCard(
-                    'Incoming',
-                    incomingCases.toString(), // Use local data
-                    Icons.emergency,
-                    Colors.orange,
-                  ),
-                  const SizedBox(width: 12),
-                  _buildStatCard(
-                    'Admitted',
-                    admittedCases.toString(),
-                    Icons.people,
-                    Colors.purple,
-                  ),
-                  const SizedBox(width: 12),
-                  _buildStatCard(
-                    'Discharged',
-                    dischargedCases.toString(),
-                    Icons.check_circle,
-                    Colors.green,
-                  ),
-                ],
-              ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: primaryRedLight,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              _selectedTabIndex == 0
+                  ? '${incomingIncidents.length}'
+                  : _selectedTabIndex == 1
+                      ? '${admittedIncidents.length}'
+                      : '${dischargedIncidents.length}',
+              style: const TextStyle(
+                  color: primaryRed,
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold),
             ),
           ),
         ],
@@ -480,87 +866,18 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
     );
   }
 
-  Widget _buildStatCard(
-      String title, String value, IconData icon, Color color) {
-    return Container(
-      width: 120, // Fixed width to prevent overflow
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.grey.withOpacity(0.1),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(6),
-            decoration: BoxDecoration(
-              color: color.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, color: color, size: 18),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            title,
-            style: TextStyle(
-              color: Colors.grey[600],
-              fontSize: 10,
-              fontWeight: FontWeight.w500,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: Colors.black87,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
-      ),
-    ).animate().fadeIn(delay: const Duration(milliseconds: 100));
-  }
-
   Widget _buildIncomingTab() {
     final filteredIncidents = _searchQuery.isEmpty
         ? incomingIncidents
-        : incomingIncidents
-            .where((incident) =>
-                incident.description
-                        ?.toLowerCase()
-                        .contains(_searchQuery.toLowerCase()) ==
-                    true ||
-                incident.id
-                    .toLowerCase()
-                    .contains(_searchQuery.toLowerCase()) ||
-                (incident.reportedBy
-                        ?.toString()
-                        .toLowerCase()
-                        
-                        .contains(_searchQuery.toLowerCase()) ??
-                    false))
-            .toList();
+        : incomingIncidents.where((incident) =>
+            incident.description?.toLowerCase().contains(_searchQuery.toLowerCase()) == true ||
+            incident.id.toLowerCase().contains(_searchQuery.toLowerCase())).toList();
 
     return _buildIncidentsList(
       filteredIncidents,
       'No incoming patients',
       'Patients arriving from ambulance services will appear here',
-      Icons.airport_shuttle,
+      Icons.emergency_rounded,
       showAdmitActions: true,
     );
   }
@@ -568,27 +885,15 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
   Widget _buildAdmittedTab() {
     final filteredIncidents = _searchQuery.isEmpty
         ? admittedIncidents
-        : admittedIncidents
-            .where((incident) =>
-                incident.description
-                        ?.toLowerCase()
-                        .contains(_searchQuery.toLowerCase()) ==
-                    true ||
-                incident.id
-                    .toLowerCase()
-                    .contains(_searchQuery.toLowerCase()) ||
-                (incident.reportedBy
-                        ?.toString()
-                        .toLowerCase()
-                        .contains(_searchQuery.toLowerCase()) ??
-                    false))
-            .toList();
+        : admittedIncidents.where((incident) =>
+            incident.description?.toLowerCase().contains(_searchQuery.toLowerCase()) == true ||
+            incident.id.toLowerCase().contains(_searchQuery.toLowerCase())).toList();
 
     return _buildIncidentsList(
       filteredIncidents,
       'No admitted patients',
-      'Patients currently admitted will appear here',
-      Icons.medical_services,
+      'Currently admitted patients will appear here',
+      Icons.medical_services_rounded,
       showDischargeActions: true,
     );
   }
@@ -596,26 +901,15 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
   Widget _buildDischargedTab() {
     final filteredIncidents = _searchQuery.isEmpty
         ? dischargedIncidents
-        : dischargedIncidents
-            .where((incident) =>
-                incident.description
-                        ?.toLowerCase()
-                        .contains(_searchQuery.toLowerCase()) ==
-                    true ||
-                incident.id
-                    .toLowerCase()
-                    .contains(_searchQuery.toLowerCase()) ||
-                (incident.reportedBy
-                        ?.toString().toLowerCase()
-                        .contains(_searchQuery.toLowerCase()) ??
-                    false))
-            .toList();
+        : dischargedIncidents.where((incident) =>
+            incident.description?.toLowerCase().contains(_searchQuery.toLowerCase()) == true ||
+            incident.id.toLowerCase().contains(_searchQuery.toLowerCase())).toList();
 
     return _buildIncidentsList(
       filteredIncidents,
       'No discharged patients',
       'Discharged patients will appear here',
-      Icons.check_circle_outline,
+      Icons.check_circle_outline_rounded,
     );
   }
 
@@ -636,12 +930,15 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
       itemCount: incidents.length,
       itemBuilder: (context, index) {
         final incident = incidents[index];
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: _buildHospitalIncidentCard(
-            incident,
-            showAdmitActions: showAdmitActions,
-            showDischargeActions: showDischargeActions,
+        return FadeTransition(
+          opacity: _animController,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _buildHospitalIncidentCard(
+              incident,
+              showAdmitActions: showAdmitActions,
+              showDischargeActions: showDischargeActions,
+            ),
           ),
         );
       },
@@ -655,35 +952,33 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
   }) {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: white,
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
             color: Colors.grey.withOpacity(0.1),
+            spreadRadius: 2,
             blurRadius: 10,
-            offset: const Offset(0, 4),
+            offset: const Offset(0, 2),
           ),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header with patient info
+          // Header with status
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Patient avatar
                 Container(
-                  width: 40,
-                  height: 40,
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: _getPatientStatusColor(incident).withOpacity(0.1),
-                    shape: BoxShape.circle,
+                    borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(
-                    Icons.person,
+                    Icons.person_rounded,
                     color: _getPatientStatusColor(incident),
                     size: 20,
                   ),
@@ -694,27 +989,19 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Patient ${incident.id.substring(0, 8)}',
+                        'Patient #${incident.id.substring(0, 8)}',
                         style: const TextStyle(
-                          fontSize: 16,
+                          fontSize: 15,
                           fontWeight: FontWeight.bold,
-                          color: Colors.black87,
+                          color: textDark,
                         ),
                       ),
                       const SizedBox(height: 4),
-                      Text(
-                        incident.description ?? 'Medical emergency',
-                        style: TextStyle(
-                          color: Colors.grey[600],
-                          fontSize: 14,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
                       Row(
                         children: [
                           Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
+                                horizontal: 8, vertical: 3),
                             decoration: BoxDecoration(
                               color: _getPriorityColor(
                                       incident.priority ?? 'medium')
@@ -730,7 +1017,7 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                               style: TextStyle(
                                 color: _getPriorityColor(
                                     incident.priority ?? 'medium'),
-                                fontSize: 10,
+                                fontSize: 9,
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
@@ -738,7 +1025,7 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                           const SizedBox(width: 8),
                           Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
+                                horizontal: 8, vertical: 3),
                             decoration: BoxDecoration(
                               color: _getPatientStatusColor(incident)
                                   .withOpacity(0.1),
@@ -752,7 +1039,7 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                                   'PENDING',
                               style: TextStyle(
                                 color: _getPatientStatusColor(incident),
-                                fontSize: 10,
+                                fontSize: 9,
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
@@ -768,29 +1055,35 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
 
           // Patient details
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _buildPatientDetail(
-                    'Arrival Time', _formatDateTime(incident.updatedAt ?? incident.createdAt ?? DateTime.now())),
+                const Divider(height: 16),
+                _buildInfoRow(Icons.access_time_rounded,
+                    'Arrival: ${_formatDateTime(incident.createdAt ?? DateTime.now())}',
+                    textLight),
                 const SizedBox(height: 8),
-                if (incident.location != null)
-                  _buildPatientDetail('From Location', incident.location.toString()),
+                _buildInfoRow(Icons.location_on_rounded,
+                    incident.location?.address ?? 'Location unknown',
+                    textLight),
                 const SizedBox(height: 8),
-                if (incident.assignedTo!= null)
-                  _buildPatientDetail(
-                      'Ambulance Driver', _getDriverName(incident)),
-                const SizedBox(height: 8),
+                if (incident.assignedTo?.driverName != null)
+                  _buildInfoRow(Icons.directions_car_rounded,
+                      'Driver: ${incident.assignedTo!.driverName}', textLight),
                 if (incident.patientStatus?.condition != null)
-                  _buildPatientDetail(
-                      'Condition', incident.patientStatus!.condition),
+                  _buildInfoRow(Icons.medical_information_rounded,
+                      'Condition: ${incident.patientStatus!.condition}',
+                      textLight),
+                if (incident.description != null && incident.description!.isNotEmpty)
+                  _buildInfoRow(Icons.description_rounded,
+                      incident.description!, textLight),
               ],
             ),
           ),
 
-          // Actions for incoming patients (Admit)
-          if (showAdmitActions && incident.hospitalStatus == 'incoming')
+          // Action buttons
+          if (showAdmitActions || showDischargeActions)
             Padding(
               padding: const EdgeInsets.all(16),
               child: Row(
@@ -802,15 +1095,14 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        side: BorderSide(color: Colors.blue[400]!),
+                        side: const BorderSide(color: primaryRed),
                       ),
-                      icon: Icon(Icons.visibility,
-                          size: 18, color: Colors.blue[600]),
+                      icon: Icon(Icons.visibility, size: 18, color: primaryRed),
                       label: Text(
                         'Details',
                         style: TextStyle(
                           fontWeight: FontWeight.w600,
-                          color: Colors.blue[600],
+                          color: primaryRed,
                           fontSize: 13,
                         ),
                       ),
@@ -821,76 +1113,31 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                   Expanded(
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.green,
-                        foregroundColor: Colors.white,
+                        backgroundColor: showAdmitActions
+                            ? successGreen
+                            : warningOrange,
+                        foregroundColor: white,
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                      icon: const Icon(Icons.medical_services, size: 18),
-                      label: const Text(
-                        'Admit',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 13,
-                        ),
+                      icon: Icon(
+                        showAdmitActions
+                            ? Icons.medical_services_rounded
+                            : Icons.exit_to_app_rounded,
+                        size: 18,
                       ),
-                      onPressed: () => _admitPatient(incident),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-          // Actions for admitted patients (Discharge)
-          if (showDischargeActions && incident.hospitalStatus == 'admitted')
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        side: BorderSide(color: Colors.blue[400]!),
-                      ),
-                      icon: Icon(Icons.visibility,
-                          size: 18, color: Colors.blue[600]),
                       label: Text(
-                        'Details',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          color: Colors.blue[600],
-                          fontSize: 13,
-                        ),
-                      ),
-                      onPressed: () => _viewPatientDetails(incident),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.orange,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      icon: const Icon(Icons.exit_to_app, size: 18),
-                      label: const Text(
-                        'Discharge',
-                        style: TextStyle(
+                        showAdmitActions ? 'Admit' : 'Discharge',
+                        style: const TextStyle(
                           fontWeight: FontWeight.w600,
                           fontSize: 13,
                         ),
                       ),
-                      onPressed: () => _dischargePatient(incident),
+                      onPressed: showAdmitActions
+                          ? () => _admitPatient(incident)
+                          : () => _dischargePatient(incident),
                     ),
                   ),
                 ],
@@ -898,41 +1145,23 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
             ),
         ],
       ),
-    ).animate().fadeIn().slideX(begin: -0.1, end: 0);
+    );
   }
 
-  Widget _buildPatientDetail(String label, String value) {
+  Widget _buildInfoRow(IconData icon, String text, Color color) {
     return Row(
       children: [
-        Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: Colors.grey[100],
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Icon(Icons.info_outline, size: 14, color: Colors.grey[600]),
-        ),
+        Icon(icon, size: 14, color: textLight),
         const SizedBox(width: 8),
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  color: Colors.grey[600],
-                  fontSize: 12,
-                ),
-              ),
-              Text(
-                value,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  color: Colors.black87,
-                ),
-              ),
-            ],
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 12,
+              color: textDark,
+            ),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
           ),
         ),
       ],
@@ -940,51 +1169,36 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
   }
 
   Widget _buildEmptyState(String title, String subtitle, IconData icon) {
-  return SingleChildScrollView(
-    child: Container(
-      constraints: BoxConstraints(
-        minHeight: MediaQuery.of(context).size.height * 0.4,
-      ),
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min, // ← CRITICAL: This prevents overflow
-            children: [
-              Icon(
-                icon,
-                size: 80, // Reduced size
-                color: Colors.grey[300],
-              ),
-              const SizedBox(height: 16),
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 16, // Reduced font size
-                  fontWeight: FontWeight.w600,
-                  color: Colors.grey,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                subtitle,
-                style: TextStyle(
-                  fontSize: 13, // Reduced font size
-                  color: Colors.grey[500],
-                ),
-                textAlign: TextAlign.center,
-                maxLines: 3, // Limit lines
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
+    return Container(
+      margin: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(40),
+      decoration: BoxDecoration(
+          color: white, borderRadius: BorderRadius.circular(20)),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: const BoxDecoration(
+                color: primaryRedLight, shape: BoxShape.circle),
+            child: Icon(icon, size: 40, color: primaryRed.withOpacity(0.5)),
           ),
-        ),
+          const SizedBox(height: 16),
+          Text(title,
+              style: const TextStyle(
+                  color: textDark,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          Text(subtitle,
+              style: const TextStyle(color: textLight, fontSize: 13),
+              textAlign: TextAlign.center,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis),
+        ],
       ),
-    ),
-  );
-}
+    );
+  }
 
   Widget _buildShimmerLoading() {
     return ListView.builder(
@@ -997,7 +1211,7 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
           child: Container(
             margin: const EdgeInsets.only(bottom: 16),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: white,
               borderRadius: BorderRadius.circular(16),
             ),
             height: 200,
@@ -1008,27 +1222,24 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
   }
 
   Widget _buildFloatingActionButton() {
-  return FloatingActionButton(
-    onPressed: _refreshData,
-    backgroundColor: Colors.blue[600],
-    elevation: 1,
-    mini: true, // makes the FAB small and circular
-    child: RotationTransition(
-      turns: _refreshController,
-      child: const Icon(Icons.refresh, color: Colors.white, size: 18),
-    ),
-    shape: const CircleBorder(), // ensures perfect circle
-  );
-}
+    return FloatingActionButton(
+      onPressed: _refreshData,
+      backgroundColor: primaryRed,
+      elevation: 2,
+      child: RotationTransition(
+        turns: _pulseController,
+        child: const Icon(Icons.refresh, color: white, size: 24),
+      ),
+    );
+  }
 
-  // Action Methods
   void _refreshData() {
     setState(() => _isLoading = true);
-    _refreshController.repeat();
+    _pulseController.repeat();
 
     _loadHospitalData().then((_) {
-      _refreshController.stop();
-      _refreshController.reset();
+      _pulseController.stop();
+      _pulseController.reset();
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1038,12 +1249,12 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                 Icon(Icons.check_circle, color: Colors.white, size: 20),
                 SizedBox(width: 8),
                 Text(
-                  'Hospital data refreshed successfully',
+                  'Dashboard refreshed successfully',
                   style: TextStyle(fontSize: 14),
                 ),
               ],
             ),
-            backgroundColor: Colors.green,
+            backgroundColor: successGreen,
             behavior: SnackBarBehavior.floating,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
@@ -1054,118 +1265,182 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
     });
   }
 
+  // ─── Action Methods ───────────────────────────────────────────────────────
+
   void _admitPatient(Incident incident) async {
-    try {
-      final result = await HospitalService.updateHospitalWorkflowStatus(
-        incident.id,
-        'admitted',
-        medicalNotes: 'Patient admitted to hospital',
-        treatment: 'Initial assessment and admission',
-        doctor: 'Dr. ${_hospitalName ?? 'Hospital'}',
-        bedNumber:
-            '${(admittedIncidents.length + 1).toString().padLeft(2, '0')}',
-      );
-
-      if (result['success']) {
-        // Refresh data
-        await _loadHospitalData();
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                  'Patient ${incident.id.substring(0, 8)} admitted successfully'),
-              backgroundColor: Colors.green,
-            ),
-          );
-        }
-      } else {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Error: ${result['error']}'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error admitting patient: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    }
-  }
-
-  void _dischargePatient(Incident incident) async {
-    try {
-      final result = await HospitalService.updateHospitalWorkflowStatus(
-        incident.id,
-        'discharged',
-        medicalNotes: 'Patient discharged after treatment',
-        treatment: 'Completed treatment and recovery',
-        doctor: 'Dr. ${_hospitalName ?? 'Hospital'}',
-      );
-
-      if (result['success']) {
-        // Refresh data
-        await _loadHospitalData();
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                  'Patient ${incident.id.substring(0, 8)} discharged successfully'),
-              backgroundColor: Colors.green,
-            ),
-          );
-        }
-      } else {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Error: ${result['error']}'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error discharging patient: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    }
-  }
-
-  void _viewPatientDetails(Incident incident) {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
+        backgroundColor: white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Row(
           children: [
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: Colors.blue[100],
+                color: successGreen.withOpacity(0.1),
                 shape: BoxShape.circle,
               ),
-              child: Icon(Icons.medical_services,
-                  color: Colors.blue[600], size: 20),
+              child: Icon(Icons.medical_services_rounded,
+                  color: successGreen, size: 20),
+            ),
+            const SizedBox(width: 12),
+            const Text('Admit Patient',
+                style: TextStyle(color: textDark, fontSize: 18)),
+          ],
+        ),
+        content: const Text(
+          'Assign bed and admit this patient?',
+          style: TextStyle(color: textMedium),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel', style: TextStyle(color: textMedium)),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              try {
+                final result = await HospitalService.updateHospitalWorkflowStatus(
+                  incident.id,
+                  'admitted',
+                  medicalNotes: 'Patient admitted to hospital',
+                  treatment: 'Initial assessment',
+                  doctor: 'Dr. ${_hospitalName ?? 'Hospital'}',
+                  bedNumber: 'BED-${(admittedIncidents.length + 1).toString().padLeft(2, '0')}',
+                );
+
+                if (result['success']) {
+                  await _loadHospitalData();
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('✅ Patient admitted successfully'),
+                        backgroundColor: successGreen,
+                      ),
+                    );
+                  }
+                }
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Error: $e'),
+                      backgroundColor: primaryRed,
+                    ),
+                  );
+                }
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: successGreen,
+              foregroundColor: white,
+            ),
+            child: const Text('Admit'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _dischargePatient(Incident incident) async {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: warningOrange.withOpacity(0.1),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(Icons.exit_to_app_rounded,
+                  color: warningOrange, size: 20),
+            ),
+            const SizedBox(width: 12),
+            const Text('Discharge Patient',
+                style: TextStyle(color: textDark, fontSize: 18)),
+          ],
+        ),
+        content: const Text(
+          'Confirm patient discharge?',
+          style: TextStyle(color: textMedium),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel', style: TextStyle(color: textMedium)),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              try {
+                final result = await HospitalService.updateHospitalWorkflowStatus(
+                  incident.id,
+                  'discharged',
+                  medicalNotes: 'Patient discharged after treatment',
+                  treatment: 'Completed treatment',
+                  doctor: 'Dr. ${_hospitalName ?? 'Hospital'}',
+                );
+
+                if (result['success']) {
+                  await _loadHospitalData();
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('✅ Patient discharged successfully'),
+                        backgroundColor: successGreen,
+                      ),
+                    );
+                  }
+                }
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Error: $e'),
+                      backgroundColor: primaryRed,
+                    ),
+                  );
+                }
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: warningOrange,
+              foregroundColor: white,
+            ),
+            child: const Text('Discharge'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _viewPatientDetails(Incident incident) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: primaryRedLight,
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.info_rounded,
+                  color: primaryRed, size: 20),
             ),
             const SizedBox(width: 12),
             const Text(
               'Patient Details',
-              style: TextStyle(fontSize: 18),
+              style: TextStyle(fontSize: 18, color: textDark),
             ),
           ],
         ),
@@ -1175,14 +1450,14 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _buildDetailRow('Patient ID', incident.id),
-              _buildDetailRow('Condition',
-                  incident.patientStatus?.condition ?? 'Not specified'),
-              _buildDetailRow('Arrival Time', _formatDateTime(incident.createdAt ?? DateTime.now())),
-              _buildDetailRow('Location', incident.location as String),
-              _buildDetailRow('Priority', incident.priority ?? 'Medium'),
               _buildDetailRow('Status', incident.hospitalStatus ?? 'Pending'),
-              if (incident.assignedTo != null)
-                _buildDetailRow('Ambulance Driver', _getDriverName(incident)),
+              _buildDetailRow('Priority', incident.priority ?? 'Medium'),
+              _buildDetailRow('Arrival Time', _formatDateTime(incident.createdAt ?? DateTime.now())),
+              _buildDetailRow('Location', incident.location?.address ?? 'Unknown'),
+              if (incident.assignedTo?.driverName != null)
+                _buildDetailRow('Ambulance Driver', incident.assignedTo!.driverName!),
+              if (incident.patientStatus?.condition != null)
+                _buildDetailRow('Condition', incident.patientStatus!.condition!),
               if (incident.description != null)
                 _buildDetailRow('Description', incident.description!),
             ],
@@ -1194,7 +1469,7 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
             child: Text(
               'Close',
               style: TextStyle(
-                color: Colors.red[600],
+                color: primaryRed,
                 fontWeight: FontWeight.w600,
                 fontSize: 14,
               ),
@@ -1207,12 +1482,9 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                 _admitPatient(incident);
               },
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.green,
+                backgroundColor: successGreen,
               ),
-              child: const Text(
-                'Admit Patient',
-                style: TextStyle(color: Colors.white),
-              ),
+              child: const Text('Admit Patient'),
             ),
           if (incident.hospitalStatus == 'admitted')
             ElevatedButton(
@@ -1221,12 +1493,9 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
                 _dischargePatient(incident);
               },
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.orange,
+                backgroundColor: warningOrange,
               ),
-              child: const Text(
-                'Discharge Patient',
-                style: TextStyle(color: Colors.white),
-              ),
+              child: const Text('Discharge Patient'),
             ),
         ],
       ),
@@ -1243,7 +1512,7 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
             label,
             style: TextStyle(
               fontSize: 12,
-              color: Colors.grey[600],
+              color: textLight,
               fontWeight: FontWeight.w500,
             ),
           ),
@@ -1252,7 +1521,7 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
             value,
             style: const TextStyle(
               fontSize: 14,
-              color: Colors.black87,
+              color: textDark,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -1264,125 +1533,81 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
   void _showNotificationsDialog(BuildContext context) {
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (_) => AlertDialog(
+        backgroundColor: white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.blue[100],
-                shape: BoxShape.circle,
-              ),
-              child:
-                  Icon(Icons.notifications, color: Colors.blue[600], size: 20),
-            ),
-            const SizedBox(width: 12),
-            const Text(
-              'Notifications',
-              style: TextStyle(fontSize: 18),
-            ),
-          ],
-        ),
+        title: Row(children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: const BoxDecoration(
+                color: primaryRedLight, shape: BoxShape.circle),
+            child: const Icon(Icons.notifications_rounded,
+                color: primaryRed, size: 20),
+          ),
+          const SizedBox(width: 12),
+          const Text('Notifications',
+              style: TextStyle(
+                  color: textDark,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold)),
+        ]),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _buildNotificationItem(
-                'New Patient Arrival',
-                'Patient from accident case is arriving in 5 minutes',
-                Icons.emergency,
-                Colors.orange,
-                '5 min ago',
-              ),
-              _buildNotificationItem(
-                'Bed Available',
-                'ICU bed #12 is now available',
-                Icons.airline_seat_individual_suite,
-                Colors.green,
-                '15 min ago',
-              ),
-              _buildNotificationItem(
-                'Medication Alert',
-                'Patient in room 204 requires medication',
-                Icons.medication,
-                Colors.red,
-                '30 min ago',
-              ),
+              _buildNotifItem('Incoming Patients',
+                  '$incomingCases patients arriving soon',
+                  Icons.emergency_rounded, warningOrange),
+              _buildNotifItem('Bed Status',
+                  '$availableBeds beds available',
+                  Icons.bed_rounded, successGreen),
+              _buildNotifItem('Daily Summary',
+                  '$admittedCases admitted, $dischargedCases discharged today',
+                  Icons.summarize_rounded, Colors.blue),
             ],
           ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(
-              'Close',
-              style: TextStyle(
-                color: Colors.blue[600],
-                fontWeight: FontWeight.w600,
-                fontSize: 14,
-              ),
-            ),
-          ),
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close',
+                  style: TextStyle(
+                      color: primaryRed, fontWeight: FontWeight.w600))),
         ],
       ),
     );
   }
 
-  Widget _buildNotificationItem(
-    String title,
-    String subtitle,
-    IconData icon,
-    Color color,
-    String time,
-  ) {
+  Widget _buildNotifItem(
+      String title, String subtitle, IconData icon, Color color) {
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.grey[50],
+        color: backgroundGrey,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey[200]!),
+        border: Border.all(color: borderLight),
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: color.withOpacity(0.1),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: color, size: 18),
+                color: color.withOpacity(0.1), shape: BoxShape.circle),
+            child: Icon(icon, color: color, size: 16),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  subtitle,
-                  style: TextStyle(
-                    color: Colors.grey[600],
-                    fontSize: 12,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  time,
-                  style: TextStyle(
-                    color: Colors.grey[400],
-                    fontSize: 10,
-                  ),
-                ),
+                Text(title,
+                    style: const TextStyle(
+                        color: textDark,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13)),
+                Text(subtitle,
+                    style: const TextStyle(color: textLight, fontSize: 11)),
               ],
             ),
           ),
@@ -1391,71 +1616,144 @@ class _MainHospitalScreenState extends State<MainHospitalScreen>
     );
   }
 
-  void _showSettingsDialog() {
+  void _showAnalyticsDialog() {
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Hospital Settings'),
-        content: const Text(
-            'Hospital settings configuration will be available in the next update.'),
+      builder: (_) => AlertDialog(
+        backgroundColor: white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Hospital Analytics',
+            style: TextStyle(
+                color: textDark,
+                fontSize: 18,
+                fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _buildAnalyticsRow('Total Patients', '$totalCases'),
+            _buildAnalyticsRow('Incoming', '$incomingCases'),
+            _buildAnalyticsRow('Admitted', '$admittedCases'),
+            _buildAnalyticsRow('Discharged', '$dischargedCases'),
+            _buildAnalyticsRow('Available Beds', '$availableBeds'),
+            _buildAnalyticsRow('Occupancy Rate', '${totalBeds > 0 ? (occupiedBeds / totalBeds * 100).round() : 0}%'),
+          ],
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
-          ),
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close',
+                  style: TextStyle(color: primaryRed))),
         ],
       ),
     );
   }
 
-  // Utility Methods
+  Widget _buildAnalyticsRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: const TextStyle(color: textMedium)),
+          Text(value,
+              style: const TextStyle(
+                  color: textDark, fontWeight: FontWeight.bold)),
+        ],
+      ),
+    );
+  }
+
+  void _handleMenuSelection(String value) {
+    switch (value) {
+      case 'analytics':
+        _showAnalyticsDialog();
+        break;
+      case 'export':
+        _showSnack('Export feature coming soon', primaryRed);
+        break;
+      case 'settings':
+        showDialog(
+          context: context,
+          builder: (_) => AlertDialog(
+            backgroundColor: white,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20)),
+            title: const Text('Settings'),
+            content: const Text(
+                'Hospital settings will be available in the next update.'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Close',
+                      style: TextStyle(color: primaryRed))),
+            ],
+          ),
+        );
+        break;
+    }
+  }
+
+  void _showSnack(String message, Color color) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(message, style: const TextStyle(color: white)),
+      backgroundColor: color,
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ));
+  }
+
+  // ─── Utility Methods ──────────────────────────────────────────────────────
+
   Color _getPatientStatusColor(Incident incident) {
     switch (incident.hospitalStatus?.toLowerCase()) {
       case 'incoming':
-        return Colors.orange;
+        return warningOrange;
       case 'admitted':
         return Colors.blue;
       case 'discharged':
-        return Colors.green;
+        return successGreen;
       default:
-        return Colors.grey;
+        return textLight;
     }
   }
 
   Color _getPriorityColor(String priority) {
     switch (priority.toLowerCase()) {
       case 'urgent':
-        return Colors.red;
+      case 'critical':
+        return primaryRed;
       case 'high':
-        return Colors.orange;
+        return warningOrange;
       case 'medium':
-        return Colors.yellow[700]!;
-      case 'low':
-        return Colors.green;
-      default:
         return Colors.blue;
+      default:
+        return textLight;
     }
   }
 
-  String _getDriverName(Incident incident) {
-  final driver = incident.assignedTo;
-  if (driver != null) {
-    return driver.driverName; // Use the property directly from the AssignedTo model
+  String _getGreeting() {
+    final h = DateTime.now().hour;
+    if (h < 12) return 'Good Morning';
+    if (h < 17) return 'Good Afternoon';
+    return 'Good Evening';
   }
-  return 'Not assigned'; // Return default value if null
-}
+
+  String _getFormattedDate() =>
+      DateFormat('EEEE, MMMM d, yyyy').format(DateTime.now());
+
   String _formatDateTime(DateTime dateTime) {
     final now = DateTime.now();
     final difference = now.difference(dateTime);
 
     if (difference.inMinutes < 1) {
       return 'Just now';
-    } else if (difference.inMinutes < 60) {
+    } else if (difference.inHours < 1) {
       return '${difference.inMinutes} min ago';
-    } else if (difference.inHours < 24) {
+    } else if (difference.inDays < 1) {
       return '${difference.inHours} hours ago';
     } else {
-      return '${difference.inDays} days ago';
+      return DateFormat('MMM d, h:mm a').format(dateTime);
     }
   }
 }

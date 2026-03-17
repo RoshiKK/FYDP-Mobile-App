@@ -107,155 +107,102 @@ class _DriverScreenState extends State<DriverScreen>
   }
 
   void _initSocketListeners() {
-  print('🔌 Initializing socket listeners for driver: $currentDriverId');
-  
-  // First, remove any existing listeners to avoid duplicates
-  SocketService.removeTimerListeners();
-  
-  // Clear old listeners before re-registering
-  SocketService.onIncidentAssigned((data) {
-    print('🚨🚨🚨 INCIDENT ASSIGNED TO DRIVER! 🚨🚨🚨');
-    print('📦 Full data received: $data');
-    print('📦 Data type: ${data.runtimeType}');
-    print('📦 Keys: ${data.keys}');
+    // Clear old listeners before re-registering
+    SocketService.onIncidentAssigned((data) {
+      print('🚨 INCIDENT ASSIGNED TO DRIVER!');
+      print('📦 Data received: $data');
 
-    if (!mounted) {
-      print('❌ Widget not mounted, ignoring');
-      return;
-    }
+      if (!mounted) return;
 
-    try {
-      // Handle different possible data structures
-      dynamic incidentData;
-      if (data['incident'] != null) {
-        incidentData = data['incident'];
-        print('📦 Using nested incident data');
-      } else {
-        incidentData = data;
-        print('📦 Using top-level data as incident');
+      try {
+        final incidentData = data['incident'] ?? data;
+        final incident = Incident.fromJson(incidentData);
+
+        setState(() {
+          _newIncidentData = {
+            'incident': incident,
+            'eta': data['eta']?.toString() ?? 'Calculating...',
+            'distance': data['distance']?.toString() ?? 'Unknown',
+          };
+          _showNewIncidentBanner = true;
+
+          if (incident.driverStatus == 'pending_acceptance' &&
+              !pendingIncidents.any((i) => i.id == incident.id)) {
+            pendingIncidents.insert(0, incident);
+          }
+        });
+
+        _triggerVibration(type: 'heavy');
+
+        Future.delayed(const Duration(seconds: 30), () {
+          if (mounted && _showNewIncidentBanner) {
+            setState(() => _showNewIncidentBanner = false);
+          }
+        });
+      } catch (e) {
+        print('❌ Error parsing assigned incident: $e');
+      }
+    });
+
+    SocketService.onIncidentUpdated((data) {
+      print('📡 Incident status updated: $data');
+      if (mounted) _loadDriverData();
+    });
+
+    // ✅ 2-minute countdown timer listeners (static, matching SocketService pattern)
+    SocketService.onAssignmentCountdown((data) {
+      print('⏱️ Assignment countdown started: $data');
+      if (!mounted) return;
+
+      final incidentId = data['incidentId']?.toString();
+      final assignedAtStr = data['assignedAt']?.toString();
+
+      if (incidentId != null && assignedAtStr != null) {
+        setState(() {
+          _assignedAtMap[incidentId] = DateTime.parse(assignedAtStr);
+        });
       }
 
-      print('📦 Incident data type: ${incidentData.runtimeType}');
-      
-      final incident = Incident.fromJson(incidentData);
-      
-      print('✅ Successfully parsed incident: ${incident.id}');
-      print('📍 Category: ${incident.category}');
-      print('📍 Status: ${incident.status}');
-      print('📍 Driver Status: ${incident.driverStatus}');
-      
-      setState(() {
-        _newIncidentData = {
-          'incident': incident,
-          'eta': data['eta']?.toString() ?? 'Calculating...',
-          'distance': data['distance']?.toString() ?? 'Unknown',
-        };
-        _showNewIncidentBanner = true;
-
-        // Add to pending incidents if status is pending_acceptance
-        if (incident.driverStatus == 'pending_acceptance' &&
-            !pendingIncidents.any((i) => i.id == incident.id)) {
-          print('➕ Adding incident to pending list');
-          pendingIncidents.insert(0, incident);
-        } else {
-          print('ℹ️ Incident already in list or wrong status: ${incident.driverStatus}');
-        }
-      });
-
-      _triggerVibration(type: 'heavy');
-
-      // Auto-hide banner after 30 seconds
-      Future.delayed(const Duration(seconds: 30), () {
-        if (mounted && _showNewIncidentBanner) {
-          setState(() => _showNewIncidentBanner = false);
-        }
-      });
-      
-    } catch (e, stack) {
-      print('❌❌❌ Error parsing assigned incident: $e');
-      print('📚 Stack trace: $stack');
-      print('📦 Problematic data: $data');
-    }
-  });
-
-  SocketService.onIncidentUpdated((data) {
-    print('📡 Incident status updated: $data');
-    if (mounted) _loadDriverData();
-  });
-
-  // ✅ 2-minute countdown timer listeners
-  SocketService.onAssignmentCountdown((data) {
-    print('⏱️⏱️⏱️ Assignment countdown started: $data');
-    if (!mounted) return;
-
-    final incidentId = data['incidentId']?.toString();
-    final assignedAtStr = data['assignedAt']?.toString();
-
-    if (incidentId != null && assignedAtStr != null) {
-      setState(() {
-        _assignedAtMap[incidentId] = DateTime.parse(assignedAtStr);
-      });
-      print('✅ Added countdown for incident $incidentId');
-    }
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('⏱️ You have 2 minutes to accept or reject this assignment'),
-        duration: Duration(seconds: 4),
-        backgroundColor: Color(0xFF1976D2),
-      ),
-    );
-  });
-
-  SocketService.onAssignmentExpired((data) {
-    print('⏰⏰⏰ Assignment expired: $data');
-    if (!mounted) return;
-
-    final incidentId = data['incidentId']?.toString();
-    if (incidentId != null) {
-      setState(() {
-        _assignedAtMap.remove(incidentId);
-        // Remove from pending incidents if still there
-        pendingIncidents.removeWhere((i) => i.id == incidentId);
-      });
-      print('✅ Removed expired incident $incidentId');
-    }
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('⏰ Assignment expired — incident has been reassigned'),
-        duration: Duration(seconds: 5),
-        backgroundColor: Color(0xFFF44336),
-      ),
-    );
-
-    _loadDriverData();
-  });
-
-  SocketService.onRejectionConfirmed((data) {
-    print('✅✅✅ Rejection confirmed: $data');
-    if (!mounted) return;
-
-    final incidentId = data['incidentId']?.toString();
-    if (incidentId != null) {
-      setState(() {
-        _assignedAtMap.remove(incidentId);
-        // Remove from pending incidents
-        pendingIncidents.removeWhere((i) => i.id == incidentId);
-      });
-      print('✅ Removed rejected incident $incidentId');
-      
-      // Show confirmation to driver
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(data['message'] ?? 'Your rejection was processed'),
-          duration: const Duration(seconds: 3),
-          backgroundColor: successGreen,
+        const SnackBar(
+          content: Text('⏱️ You have 2 minutes to accept or reject this assignment'),
+          duration: Duration(seconds: 4),
+          backgroundColor: Color(0xFF1976D2),
         ),
       );
-    }
-  });
-}
+    });
+
+    SocketService.onAssignmentExpired((data) {
+      print('⏰ Assignment expired: $data');
+      if (!mounted) return;
+
+      final incidentId = data['incidentId']?.toString();
+      if (incidentId != null) {
+        setState(() => _assignedAtMap.remove(incidentId));
+      }
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('⏰ Assignment expired — incident has been reassigned'),
+          duration: Duration(seconds: 5),
+          backgroundColor: Color(0xFFF44336),
+        ),
+      );
+
+      _loadDriverData();
+    });
+
+    SocketService.onRejectionConfirmed((data) {
+      print('✅ Rejection confirmed: $data');
+      if (!mounted) return;
+
+      final incidentId = data['incidentId']?.toString();
+      if (incidentId != null) {
+        setState(() => _assignedAtMap.remove(incidentId));
+      }
+    });
+  }
+
   // ── Status badge with live countdown for pending incidents ───────────────
   Widget _buildStatusBadge(Incident incident) {
     final incidentId = incident.id;
@@ -548,43 +495,35 @@ class _DriverScreenState extends State<DriverScreen>
     super.dispose();
   }
 
- Future<void> _initializeDriverData() async {
-  setState(() => _isLoading = true);
+  Future<void> _initializeDriverData() async {
+    setState(() => _isLoading = true);
 
-  // Initialize socket first
-  SocketService.initialize();
-  print('🔌 Socket initialized. Waiting for connection...');
+    SocketService.initialize();
+    print('🔌 Socket initialized. Connected: ${SocketService.isConnected}');
 
-  try {
-    final userResult = await _loadCurrentUserWithFallback();
-    if (userResult['success']) {
-      final user = userResult['data'];
-      setState(() {
-        currentUser = user;
-        currentDriverId = user['_id'] ?? user['id'] ?? user['userId'];
-        _extractDriverLocationFromUser(user);
-      });
-
-      if (currentDriverId != null) {
-        // Wait a bit for socket to connect, then join room
-        Future.delayed(const Duration(milliseconds: 500), () {
-          SocketService.joinDriverRoom(currentDriverId!);
-          print('🚗 Joined driver room: driver_$currentDriverId');
-          
-          // Initialize listeners AFTER joining room
-          _initSocketListeners();
+    try {
+      final userResult = await _loadCurrentUserWithFallback();
+      if (userResult['success']) {
+        final user = userResult['data'];
+        setState(() {
+          currentUser = user;
+          currentDriverId = user['_id'] ?? user['id'] ?? user['userId'];
+          _extractDriverLocationFromUser(user);
         });
-        
-        await _loadSavedProgress();
-        await _loadDriverData();
+
+        if (currentDriverId != null) {
+          SocketService.joinDriverRoom(currentDriverId!);
+          _initSocketListeners(); // ✅ includes timer listeners
+          await _loadSavedProgress();
+          await _loadDriverData();
+        }
       }
+    } catch (e) {
+      print('Error: $e');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
-  } catch (e) {
-    print('Error: $e');
-  } finally {
-    if (mounted) setState(() => _isLoading = false);
   }
-}
 
   void _extractDriverLocationFromUser(Map<String, dynamic> user) {
     try {
@@ -1179,51 +1118,68 @@ class _DriverScreenState extends State<DriverScreen>
   }
 
   Future<void> _handleIncidentResponse(
-      Incident incident, String response) async {
-    setState(() {
-      _showNewIncidentBanner = false;
-    });
-
-    if (response == 'accept') {
-      try {
-        final result = await DriverService.acceptIncident(incident.id);
-
-        if (result['success']) {
-          setState(() {
-            _assignmentData = {
-              'message': 'Incident accepted! Navigate to location.',
-            };
-            _showAssignmentBanner = true;
-          });
-
-          Navigator.push(
+    Incident incident, String response) async {
+  setState(() {
+    _showNewIncidentBanner = false;
+  });
+ 
+  if (response == 'accept') {
+    // ── Show loading while calling API ────────────────────────────────────
+    setState(() => _isLoading = true);
+ 
+    try {
+      final result = await DriverService.acceptIncident(incident.id);
+ 
+      setState(() => _isLoading = false);
+ 
+      if (result['success'] == true) {
+        // ── Show success banner ────────────────────────────────────────
+        setState(() {
+          _assignmentData = {
+            'message': 'Incident accepted! Starting navigation...',
+          };
+          _showAssignmentBanner = true;
+        });
+ 
+        // ── Navigate to incident detail screen ────────────────────────
+        // Pass BOTH currentLocation (live GPS) and driverLocation (stored)
+        // so the detail screen always has something to work with.
+        if (mounted) {
+          await Navigator.push(
             context,
             MaterialPageRoute(
               builder: (_) => DriverIncidentDetailScreen(
                 incident: incident,
                 currentLocation: _currentLocation,
+                driverLocation: _driverLocation,
+                driverAddress: _driverAddress,
                 onStatusUpdate: _updateIncidentStatus,
               ),
             ),
           );
-
-          await _loadDriverData();
-        } else {
-          _showErrorSnackBar('Failed to accept incident');
         }
-      } catch (e) {
-        _showErrorSnackBar('Error: $e');
-      }
-    } else {
-      try {
-        await DriverService.rejectIncident(incident.id, 'Driver rejected');
-        _showSuccessSnackBar('Incident rejected');
+ 
+        // ── Refresh list when returning from detail screen ────────────
         await _loadDriverData();
-      } catch (e) {
-        _showErrorSnackBar('Error rejecting incident');
+      } else {
+        _showErrorSnackBar(
+            result['error'] ?? 'Failed to accept incident');
       }
+    } catch (e) {
+      setState(() => _isLoading = false);
+      _showErrorSnackBar('Error accepting incident: $e');
+    }
+  } else {
+    // ── REJECT ────────────────────────────────────────────────────────
+    try {
+      await DriverService.rejectIncident(incident.id, 'Driver rejected');
+      _showSuccessSnackBar('Incident rejected');
+      await _loadDriverData();
+    } catch (e) {
+      _showErrorSnackBar('Error rejecting incident: $e');
     }
   }
+}
 
   Widget _buildDriverGreeting() {
     return Container(
@@ -1858,19 +1814,21 @@ class _DriverScreenState extends State<DriverScreen>
           opacity: _animController,
           child: GestureDetector(
             onTap: isPending
-                ? null
-                : () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => DriverIncidentDetailScreen(
-                          incident: incident,
-                          currentLocation: _currentLocation,
-                          onStatusUpdate: _updateIncidentStatus,
-                        ),
-                      ),
-                    );
-                  },
+      ? null
+      : () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => DriverIncidentDetailScreen(
+                incident: incident,
+                currentLocation: _currentLocation,
+                driverLocation: _driverLocation,
+                driverAddress: _driverAddress,
+                onStatusUpdate: _updateIncidentStatus,
+              ),
+            ),
+          ).then((_) => _loadDriverData());
+        },
             child: DriverIncidentCard(
               incident: incident,
               isPending: isPending,
