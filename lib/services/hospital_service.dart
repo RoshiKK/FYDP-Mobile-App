@@ -88,6 +88,64 @@ class HospitalService {
     };
   }
 }
+
+
+
+// Add this to your HospitalService class
+
+/// Respond to a hospital request (accept or reject)
+static Future<Map<String, dynamic>> respondToHospitalRequest(
+  String incidentId,
+  String response, {
+  String? reason,
+}) async {
+  try {
+    print('🏥 Responding to hospital request: $incidentId');
+    print('📊 Response: $response');
+    if (reason != null) print('📝 Reason: $reason');
+
+    final data = <String, dynamic>{
+      'response': response,
+    };
+
+    // Only add reason for rejection
+    if (response == 'rejected' && reason != null) {
+      data['reason'] = reason;
+    }
+
+    final apiResponse = await ApiService.put(
+      '/incidents/$incidentId/hospital-response',
+      data,
+    );
+
+    print('📥 Hospital response API result: ${apiResponse['success']}');
+    return apiResponse;
+  } catch (e) {
+    print('❌ Error responding to hospital request: $e');
+    return {
+      'success': false,
+      'error': 'Failed to respond to request: $e',
+    };
+  }
+}
+
+/// Get all pending hospital requests
+static Future<Map<String, dynamic>> getPendingRequests() async {
+  try {
+    print('🏥 Fetching pending hospital requests...');
+    
+    final response = await ApiService.get('/incidents/hospital/pending-requests');
+    
+    print('📥 Pending requests response: ${response['success']}');
+    return response;
+  } catch (e) {
+    print('❌ Error getting pending requests: $e');
+    return {
+      'success': false,
+      'error': 'Failed to get pending requests: $e',
+    };
+  }
+}
 static Future<Map<String, dynamic>> getRawHospitalIncidents() async {
   try {
     print('🔍 Getting raw hospital incidents...');

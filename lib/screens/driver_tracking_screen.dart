@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -5,23 +6,24 @@ import 'package:flutter/services.dart';
 import 'package:incident_reporting_app/models/incident_model.dart';
 import 'package:incident_reporting_app/services/driver_service.dart';
 import 'package:incident_reporting_app/services/api_service.dart';
+import 'package:incident_reporting_app/services/socket_service.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:intl/intl.dart';
 
 // ─── Theme ────────────────────────────────────────────────────────────────────
-const Color _red       = Color(0xFFC62828);
-const Color _redLight  = Color(0xFFFFEBEE);
-const Color _white     = Colors.white;
-const Color _bgGrey    = Color(0xFFF5F5F5);
-const Color _dark      = Color(0xFF212121);
-const Color _medium    = Color(0xFF757575);
-const Color _light     = Color(0xFF9E9E9E);
-const Color _border    = Color(0xFFEEEEEE);
-const Color _green     = Color(0xFF2E7D32);
-const Color _orange    = Color(0xFFE65100);
-const Color _blue      = Color(0xFF1565C0);
+const Color _red = Color(0xFFC62828);
+const Color _redLight = Color(0xFFFFEBEE);
+const Color _white = Colors.white;
+const Color _bgGrey = Color(0xFFF5F5F5);
+const Color _dark = Color(0xFF212121);
+const Color _medium = Color(0xFF757575);
+const Color _light = Color(0xFF9E9E9E);
+const Color _border = Color(0xFFEEEEEE);
+const Color _green = Color(0xFF2E7D32);
+const Color _orange = Color(0xFFE65100);
+const Color _blue = Color(0xFF1565C0);
 
 // ─── Hospital Model ───────────────────────────────────────────────────────────
 class NearbyHospital {
@@ -61,6 +63,7 @@ class DriverIncidentDetailScreen extends StatefulWidget {
   final String? driverAddress;
   final Function(Incident, String, {String? hospital}) onStatusUpdate;
 
+
   const DriverIncidentDetailScreen({
     super.key,
     required this.incident,
@@ -90,9 +93,15 @@ class _DriverIncidentDetailScreenState
   bool _loadingHospitals = false;
   bool _hospitalsLoaded = false;
 
+  // Hospital request state
+  bool _hospitalRequestPending = false;
+  String? _requestedHospitalName;
+  Map<String, dynamic>? _hospitalResponse;
+
   // Route polylines
-  List<LatLng> _routeToIncident = [];   // driver → incident
-  List<LatLng> _routeToHospital = [];   // incident → hospital
+  List<LatLng> _routeToIncident = []; // driver → incident
+  List<LatLng> _routeToHospital = []; // incident → hospital
+  Timer? _locationBroadcastTimer;
 
   // Which route is active on map
   _RouteMode _routeMode = _RouteMode.toIncident;
@@ -117,14 +126,57 @@ class _DriverIncidentDetailScreenState
     ));
 
     WidgetsBinding.instance.addPostFrameCallback((_) => _initMap());
+    _initHospitalResponseListener();
   }
 
   @override
   void dispose() {
+    _stopLocationBroadcast();
     _pulseController.dispose();
     _mapController.dispose();
     super.dispose();
   }
+
+  void _initHospitalResponseListener() {
+    SocketService.onHospitalResponse((data) {
+      if (!mounted) return;
+
+      // Close any open dialogs
+      Navigator.of(context, rootNavigator: true).pop();
+
+      setState(() {
+        _hospitalRequestPending = false;
+        _hospitalResponse = data;
+      });
+
+      if (data['response'] == 'accepted') {
+        _showHospitalAcceptedDialog(data);
+      } else {
+        _showHospitalRejectedDialog(data);
+      }
+    });
+  }
+
+  void _startLocationBroadcast() {
+  _locationBroadcastTimer?.cancel();
+  _locationBroadcastTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+    final pos = widget.currentLocation ?? widget.driverLocation;
+    if (pos != null && mounted) {
+      SocketService.emitDriverLocation(
+        widget.incident.id,
+        pos.latitude,
+        pos.longitude,
+      );
+    }
+  });
+  print('📍 Started location broadcast for incident: ${widget.incident.id}');
+}
+
+void _stopLocationBroadcast() {
+  _locationBroadcastTimer?.cancel();
+  _locationBroadcastTimer = null;
+  print('📍 Stopped location broadcast');
+}
 
   // ── Map helpers ────────────────────────────────────────────────────────────
   void _initMap() {
@@ -164,51 +216,299 @@ class _DriverIncidentDetailScreenState
   }
 
   // ── Nearest Hospitals ──────────────────────────────────────────────────────
- Future<void> _fetchNearestHospitals() async {
-  if (_hospitalsLoaded) {
-    _showHospitalPickerSheet();
-    return;
-  }
-
-  final pos = _incidentLatLng;
-  setState(() => _loadingHospitals = true);
-
-  try {
-    final response = await ApiService.get(
-      '/incidents/nearest-hospitals?lat=${pos.latitude}&lng=${pos.longitude}&limit=3',
-    );
-
-    if (response['success'] == true) {
-      // ApiService wraps the full server response inside response['data']
-      // so the actual list is at response['data']['data']
-      final responseData = response['data'];
-      
-      List<dynamic> hospitalList = [];
-      if (responseData is Map && responseData['data'] is List) {
-        hospitalList = responseData['data'] as List;
-      } else if (responseData is List) {
-        hospitalList = responseData;
-      }
-
-      final list = hospitalList
-          .map((e) => NearbyHospital.fromJson(Map<String, dynamic>.from(e)))
-          .toList();
-
-      setState(() {
-        _nearbyHospitals = list;
-        _hospitalsLoaded = true;
-        _loadingHospitals = false;
-      });
+  Future<void> _fetchNearestHospitals() async {
+    if (_hospitalsLoaded) {
       _showHospitalPickerSheet();
-    } else {
-      setState(() => _loadingHospitals = false);
-      _showError('Could not fetch nearby hospitals');
+      return;
     }
-  } catch (e) {
-    setState(() => _loadingHospitals = false);
-    _showError('Error: $e');
+
+    final pos = _incidentLatLng;
+    setState(() => _loadingHospitals = true);
+
+    try {
+      final response = await ApiService.get(
+        '/incidents/nearest-hospitals?lat=${pos.latitude}&lng=${pos.longitude}&limit=3',
+      );
+
+      if (response['success'] == true) {
+        // ApiService wraps the full server response inside response['data']
+        // so the actual list is at response['data']['data']
+        final responseData = response['data'];
+
+        List<dynamic> hospitalList = [];
+        if (responseData is Map && responseData['data'] is List) {
+          hospitalList = responseData['data'] as List;
+        } else if (responseData is List) {
+          hospitalList = responseData;
+        }
+
+        final list = hospitalList
+            .map((e) => NearbyHospital.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+
+        setState(() {
+          _nearbyHospitals = list;
+          _hospitalsLoaded = true;
+          _loadingHospitals = false;
+        });
+        _showHospitalPickerSheet();
+      } else {
+        setState(() => _loadingHospitals = false);
+        _showError('Could not fetch nearby hospitals');
+      }
+    } catch (e) {
+      setState(() => _loadingHospitals = false);
+      _showError('Error: $e');
+    }
   }
-}
+
+  Future<void> _requestHospital(NearbyHospital hospital) async {
+    setState(() {
+      _isLoading = true;
+      _hospitalRequestPending = true;
+      _requestedHospitalName = hospital.name;
+    });
+
+    try {
+      final result = await DriverService.requestHospitalAssignment(
+        widget.incident.id,
+        hospitalId: hospital.id ?? hospital.name, // Fallback to name if ID is not available
+        hospitalName: hospital.name,
+        eta: hospital.etaMinutes.toString(),
+        distance: hospital.distance.toString(),
+      );
+
+      if (result['success']) {
+        _showSuccess('Request sent to ${hospital.name}');
+
+        // Show waiting dialog
+        if (mounted) {
+          _showWaitingForHospitalDialog(hospital);
+        }
+      } else {
+        setState(() {
+          _isLoading = false;
+          _hospitalRequestPending = false;
+        });
+        _showError('Failed to send request: ${result['error']}');
+      }
+    } catch (e) {
+      setState(() {
+        _isLoading = false;
+        _hospitalRequestPending = false;
+      });
+      _showError('Error: $e');
+    } finally {
+      if (mounted && !_hospitalRequestPending) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  void _showWaitingForHospitalDialog(NearbyHospital hospital) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => WillPopScope(
+        onWillPop: () async => false,
+        child: AlertDialog(
+          backgroundColor: _white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: _orange.withOpacity(0.1),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.local_hospital, color: _orange),
+              ),
+              const SizedBox(width: 12),
+              const Text('Waiting for Hospital'),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(color: _red),
+              const SizedBox(height: 16),
+              Text(
+                'Waiting for ${hospital.name} to respond...',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontWeight: FontWeight.w500),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'ETA: ${hospital.etaMinutes} minutes',
+                style: TextStyle(color: _medium),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(context);
+                _cancelRequest();
+              },
+              child: const Text('Cancel Request'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _cancelRequest() async {
+    setState(() {
+      _hospitalRequestPending = false;
+      _isLoading = false;
+    });
+    // You might want to add an API call to cancel the request here
+    _showSnackBar('Request cancelled', _orange);
+  }
+
+  void _showHospitalAcceptedDialog(Map<String, dynamic> data) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: _white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: _green.withOpacity(0.1),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.check_circle, color: _green),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text(
+                'Hospital Accepted!',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildDetailRow('Hospital', data['hospitalName'] ?? 'Unknown'),
+            if (data['bedNumber'] != null && data['bedNumber'].toString().isNotEmpty)
+              _buildDetailRow('Bed Number', data['bedNumber'].toString()),
+            if (data['doctorName'] != null && data['doctorName'].toString().isNotEmpty)
+              _buildDetailRow('Doctor', data['doctorName'].toString()),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: _bgGrey,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Text(
+                'Please proceed to the hospital immediately.',
+                style: TextStyle(fontWeight: FontWeight.w500),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(context);
+              if (_selectedHospital != null) {
+                _openNavigation(destination: _selectedHospital!.latLng);
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: _green,
+              foregroundColor: _white,
+            ),
+            child: const Text('Navigate to Hospital'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showHospitalRejectedDialog(Map<String, dynamic> data) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: _white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: _red.withOpacity(0.1),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.cancel, color: _red),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text(
+                'Hospital Rejected',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildDetailRow('Hospital', data['hospitalName'] ?? 'Unknown'),
+            _buildDetailRow('Reason', data['reason'] ?? 'No reason provided'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              _fetchNearestHospitals(); // Show hospital picker again
+            },
+            child: const Text('Try Another Hospital'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDetailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 80,
+            child: Text(
+              label,
+              style: const TextStyle(color: _medium, fontWeight: FontWeight.w500),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(color: _dark, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showHospitalPickerSheet() {
     showModalBottomSheet(
       context: context,
@@ -225,8 +525,70 @@ class _DriverIncidentDetailScreenState
             _routeToHospital = [_incidentLatLng, h.latLng];
           });
           _fitBounds([_incidentLatLng, h.latLng]);
-          _showHospitalSelectedBanner(h);
+
+          // Ask for confirmation before sending request
+          _showHospitalConfirmationDialog(h);
         },
+      ),
+    );
+  }
+
+  void _showHospitalConfirmationDialog(NearbyHospital hospital) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: _white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: _blue.withOpacity(0.1),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.local_hospital, color: _blue),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text(
+                'Confirm Hospital',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Hospital: ${hospital.name}', style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            Text('Distance: ${hospital.distance} km • ETA: ${hospital.etaMinutes} min'),
+            const SizedBox(height: 16),
+            const Text(
+              'Send a request to this hospital? They will need to accept before you proceed.',
+              style: TextStyle(color: _medium),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(context);
+              _requestHospital(hospital);
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: _blue,
+              foregroundColor: _white,
+            ),
+            child: const Text('Send Request'),
+          ),
+        ],
       ),
     );
   }
@@ -240,7 +602,7 @@ class _DriverIncidentDetailScreenState
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                '${h.name} selected • ${h.distance} km • ${h.etaMinutes} min',
+                '${h.name} selected • ${h.distance.toStringAsFixed(1)} km • ${h.etaMinutes} min',
                 style: const TextStyle(color: _white),
               ),
             ),
@@ -256,53 +618,69 @@ class _DriverIncidentDetailScreenState
 
   // ── Status Updates ─────────────────────────────────────────────────────────
   Future<void> _updateStatus(String newStatus) async {
-    setState(() => _isLoading = true);
-    try {
-      String? hospitalName;
-      if (newStatus == 'transporting' || newStatus == 'delivered') {
-        if (_selectedHospital == null) {
-          setState(() => _isLoading = false);
-          _showError('Please select a hospital first');
-          await _fetchNearestHospitals();
-          return;
-        }
-        hospitalName = _selectedHospital!.name;
+  setState(() => _isLoading = true);
+  try {
+    String? hospitalName;
+    if (newStatus == 'transporting' || newStatus == 'delivered') {
+      if (_selectedHospital == null) {
+        setState(() => _isLoading = false);
+        _showError('Please select a hospital first');
+        await _fetchNearestHospitals();
+        return;
       }
-
-      final result = await DriverService.updateDriverWorkflowStatus(
-        widget.incident.id,
-        newStatus,
-        hospital: hospitalName,
-        patientCondition: 'Patient in transit',
-      );
-
-      if (result['success'] == true) {
-        setState(() => _currentStatus = newStatus);
-        widget.onStatusUpdate(widget.incident, newStatus, hospital: hospitalName);
-
-        if (newStatus == 'delivered' || newStatus == 'completed') {
-          _showSuccess('Case delivered to ${hospitalName ?? 'hospital'}!');
-          await Future.delayed(const Duration(seconds: 1));
-          if (mounted) Navigator.pop(context);
-        } else {
-          _showSuccess(_statusSuccessMessage(newStatus));
-        }
-      } else {
-        _showError(result['error'] ?? 'Failed to update status');
-      }
-    } catch (e) {
-      _showError('Error: $e');
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
+      hospitalName = _selectedHospital!.name;
     }
-  }
 
+    final result = await DriverService.updateDriverWorkflowStatus(
+      widget.incident.id,
+      newStatus,
+      hospital: hospitalName,
+      patientCondition: 'Patient in transit',
+    );
+
+    if (result['success'] == true) {
+      setState(() => _currentStatus = newStatus);
+      widget.onStatusUpdate(widget.incident, newStatus, hospital: hospitalName);
+
+      // ✅ START broadcasting when transporting
+      if (newStatus == 'transporting') {
+        _startLocationBroadcast();
+      }
+
+      // ✅ STOP broadcasting and emit arrival when delivered
+      if (newStatus == 'delivered' || newStatus == 'completed') {
+        _stopLocationBroadcast();
+        if (_selectedHospital != null) {
+          SocketService.emitDriverArrivedAtHospital(
+            widget.incident.id,
+            _selectedHospital!.name,
+          );
+        }
+        _showSuccess('Case delivered to ${hospitalName ?? 'hospital'}!');
+        await Future.delayed(const Duration(seconds: 1));
+        if (mounted) Navigator.pop(context);
+      } else {
+        _showSuccess(_statusSuccessMessage(newStatus));
+      }
+    } else {
+      _showError(result['error'] ?? 'Failed to update status');
+    }
+  } catch (e) {
+    _showError('Error: $e');
+  } finally {
+    if (mounted) setState(() => _isLoading = false);
+  }
+}
   String _statusSuccessMessage(String status) {
     switch (status) {
-      case 'arrived':  return 'Marked as arrived at scene';
-      case 'transporting': return 'Transport started';
-      case 'delivered':    return 'Patient delivered!';
-      default: return 'Status updated';
+      case 'arrived':
+        return 'Marked as arrived at scene';
+      case 'transporting':
+        return 'Transport started';
+      case 'delivered':
+        return 'Patient delivered!';
+      default:
+        return 'Status updated';
     }
   }
 
@@ -369,6 +747,12 @@ class _DriverIncidentDetailScreenState
         ],
       ),
       actions: [
+        if (_selectedHospital != null)
+          IconButton(
+            tooltip: 'Navigate to hospital',
+            icon: const Icon(Icons.local_hospital_rounded),
+            onPressed: () => _openNavigation(destination: _selectedHospital!.latLng),
+          ),
         IconButton(
           tooltip: 'Navigate to incident',
           icon: const Icon(Icons.navigation_rounded),
@@ -479,8 +863,7 @@ class _DriverIncidentDetailScreenState
     ));
 
     // Hospital marker (when route to hospital is active)
-    if (_selectedHospital != null &&
-        _routeMode == _RouteMode.toHospital) {
+    if (_selectedHospital != null && _routeMode == _RouteMode.toHospital) {
       markers.add(_buildMarker(
         point: _selectedHospital!.latLng,
         color: _blue,
@@ -644,31 +1027,50 @@ class _DriverIncidentDetailScreenState
 
   // ── Status Banner ──────────────────────────────────────────────────────────
   Widget _buildStatusBanner() {
-    final config = _statusBannerConfig(_currentStatus);
+    Color bannerColor;
+    IconData bannerIcon;
+    String bannerMessage;
+
+    if (_hospitalRequestPending) {
+      bannerColor = _orange;
+      bannerIcon = Icons.hourglass_empty_rounded;
+      bannerMessage = 'Waiting for $_requestedHospitalName to respond...';
+    } else if (_hospitalResponse != null && _hospitalResponse!['response'] == 'accepted') {
+      bannerColor = _green;
+      bannerIcon = Icons.check_circle_rounded;
+      bannerMessage = 'Hospital accepted! Proceed to ${_selectedHospital?.name}';
+    } else {
+      final config = _statusBannerConfig(_currentStatus);
+      bannerColor = config.color;
+      bannerIcon = config.icon;
+      bannerMessage = config.message;
+    }
+
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: config.color.withOpacity(0.12),
+        color: bannerColor.withOpacity(0.12),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: config.color.withOpacity(0.4)),
+        border: Border.all(color: bannerColor.withOpacity(0.4)),
       ),
       child: Row(
         children: [
-          Icon(config.icon, color: config.color, size: 22),
+          Icon(bannerIcon, color: bannerColor, size: 22),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              config.message,
+              bannerMessage,
               style: TextStyle(
-                  color: config.color,
+                  color: bannerColor,
                   fontWeight: FontWeight.w600,
                   fontSize: 13),
             ),
           ),
           if (_selectedHospital != null &&
               (_currentStatus == 'arrived' ||
-                  _currentStatus == 'transporting'))
+                  _currentStatus == 'transporting') &&
+              !_hospitalRequestPending)
             GestureDetector(
               onTap: () =>
                   _openNavigation(destination: _selectedHospital!.latLng),
@@ -746,7 +1148,37 @@ class _DriverIncidentDetailScreenState
             const SizedBox(height: 10),
             _infoRow(Icons.local_hospital_rounded,
                 'Selected Hospital',
-                '${_selectedHospital!.name} (${_selectedHospital!.distance} km)'),
+                '${_selectedHospital!.name} (${_selectedHospital!.distance.toStringAsFixed(1)} km)'),
+          ],
+          if (_hospitalRequestPending) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: _orange.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: _orange.withOpacity(0.3)),
+              ),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(_orange),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Waiting for hospital approval...',
+                      style: TextStyle(color: _orange, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ],
       ),
@@ -759,7 +1191,8 @@ class _DriverIncidentDetailScreenState
       _TimelineStep('Assigned', 'assigned', Icons.assignment_rounded),
       _TimelineStep('Start Ride', 'en_route', Icons.local_shipping_rounded),
       _TimelineStep('Arrived at Scene', 'arrived', Icons.location_on_rounded),
-      _TimelineStep('Hospital Route', 'hospital_route', Icons.local_hospital_rounded),
+      _TimelineStep('Hospital Route', 'hospital_route',
+          Icons.local_hospital_rounded),
       _TimelineStep('Transporting', 'transporting', Icons.directions_car_rounded),
       _TimelineStep('Case Delivered', 'delivered', Icons.check_circle_rounded),
     ];
@@ -820,8 +1253,7 @@ class _DriverIncidentDetailScreenState
           child: Column(
             children: [
               if (!isFirst)
-                Container(width: 2, height: 16,
-                    color: done ? _green : _border),
+                Container(width: 2, height: 16, color: done ? _green : _border),
               Container(
                 width: 16,
                 height: 16,
@@ -837,8 +1269,7 @@ class _DriverIncidentDetailScreenState
                         : null),
               ),
               if (!isLast)
-                Container(width: 2, height: 32,
-                    color: done ? _green : _border),
+                Container(width: 2, height: 32, color: done ? _green : _border),
             ],
           ),
         ),
@@ -856,15 +1287,14 @@ class _DriverIncidentDetailScreenState
                 style: TextStyle(
                   color: done ? _green : (active ? _red : _light),
                   fontSize: 13,
-                  fontWeight:
-                      active ? FontWeight.bold : FontWeight.normal,
+                  fontWeight: active ? FontWeight.bold : FontWeight.normal,
                 ),
               ),
               if (active) ...[
                 const SizedBox(width: 8),
                 Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 6, vertical: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
                     color: _red.withOpacity(0.1),
                     borderRadius: BorderRadius.circular(6),
@@ -890,8 +1320,7 @@ class _DriverIncidentDetailScreenState
       child: Column(
         children: [
           // ── ASSIGNED → Start Ride ──────────────────────────────────────
-          if (_currentStatus == 'assigned' ||
-              _currentStatus == 'pending_acceptance')
+          if (_currentStatus == 'assigned' || _currentStatus == 'pending_acceptance')
             _actionBtn(
               label: 'Start Ride to Scene',
               icon: Icons.local_shipping_rounded,
@@ -902,27 +1331,70 @@ class _DriverIncidentDetailScreenState
 
           // ── ARRIVED → Enable Hospital Route ───────────────────────────
           if (_currentStatus == 'arrived') ...[
-            _actionBtn(
-              label: 'Enable Hospital Route',
-              icon: Icons.local_hospital_rounded,
-              color: _blue,
-              subtitle: _loadingHospitals
-                  ? 'Finding nearby hospitals...'
-                  : (_selectedHospital != null
-                      ? 'Change hospital (${_selectedHospital!.name})'
-                      : 'Find nearest hospitals'),
-              loading: _loadingHospitals,
-              onTap: _loadingHospitals ? null : _fetchNearestHospitals,
-            ),
-            if (_selectedHospital != null) ...[
-              const SizedBox(height: 12),
-              _actionBtn(
-                label: 'Start Transport to Hospital',
-                icon: Icons.directions_car_rounded,
-                color: Colors.purple,
-                subtitle: '${_selectedHospital!.name} • ${_selectedHospital!.etaMinutes} min',
-                onTap: () => _updateStatus('transporting'),
+            if (_hospitalRequestPending) ...[
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: _orange.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: _orange),
+                ),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(_orange),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Waiting for Hospital',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
+                          Text(
+                            'Request sent to $_requestedHospitalName',
+                            style: TextStyle(color: _medium, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
+            ] else ...[
+              _actionBtn(
+                label: 'Enable Hospital Route',
+                icon: Icons.local_hospital_rounded,
+                color: _blue,
+                subtitle: _loadingHospitals
+                    ? 'Finding nearby hospitals...'
+                    : (_selectedHospital != null
+                        ? 'Change hospital (${_selectedHospital!.name})'
+                        : 'Find nearest hospitals'),
+                loading: _loadingHospitals,
+                onTap: _loadingHospitals ? null : _fetchNearestHospitals,
+              ),
+              if (_selectedHospital != null) ...[
+                const SizedBox(height: 12),
+                _actionBtn(
+                  label: 'Start Transport to Hospital',
+                  icon: Icons.directions_car_rounded,
+                  color: Colors.purple,
+                  subtitle:
+                      '${_selectedHospital!.name} • ${_selectedHospital!.etaMinutes} min',
+                  onTap: () => _updateStatus('transporting'),
+                ),
+              ],
             ],
           ],
 
@@ -948,15 +1420,14 @@ class _DriverIncidentDetailScreenState
               onTap: () => _updateStatus('completed'),
             ),
 
-          // Navigate button (always shown when hospital selected)
-          if (_selectedHospital != null) ...[
+          // Navigate button (always shown when hospital selected and not pending)
+          if (_selectedHospital != null && !_hospitalRequestPending) ...[
             const SizedBox(height: 12),
             _outlineBtn(
               label: 'Navigate to ${_selectedHospital!.name}',
               icon: Icons.navigation_rounded,
               color: _blue,
-              onTap: () =>
-                  _openNavigation(destination: _selectedHospital!.latLng),
+              onTap: () => _openNavigation(destination: _selectedHospital!.latLng),
             ),
           ],
         ],
@@ -974,7 +1445,8 @@ class _DriverIncidentDetailScreenState
   }) {
     return GestureDetector(
       onTap: onTap,
-      child: Container(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
         decoration: BoxDecoration(
@@ -1053,9 +1525,7 @@ class _DriverIncidentDetailScreenState
             const SizedBox(width: 8),
             Text(label,
                 style: TextStyle(
-                    color: color,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 14)),
+                    color: color, fontWeight: FontWeight.w600, fontSize: 14)),
           ],
         ),
       ),
@@ -1080,8 +1550,8 @@ class _DriverIncidentDetailScreenState
       children: [
         Container(
           padding: const EdgeInsets.all(6),
-          decoration: BoxDecoration(
-              color: _bgGrey, borderRadius: BorderRadius.circular(8)),
+          decoration:
+              BoxDecoration(color: _bgGrey, borderRadius: BorderRadius.circular(8)),
           child: Icon(icon, size: 16, color: _medium),
         ),
         const SizedBox(width: 10),
@@ -1119,44 +1589,65 @@ class _DriverIncidentDetailScreenState
 
   IconData _categoryIcon(String? c) {
     switch (c?.toLowerCase()) {
-      case 'accident': return Icons.car_crash_rounded;
-      case 'fire':     return Icons.fire_truck_rounded;
-      case 'medical':  return Icons.medical_services_rounded;
-      default:         return Icons.warning_amber_rounded;
+      case 'accident':
+        return Icons.car_crash_rounded;
+      case 'fire':
+        return Icons.fire_truck_rounded;
+      case 'medical':
+        return Icons.medical_services_rounded;
+      default:
+        return Icons.warning_amber_rounded;
     }
   }
 
   Color _priorityColor(String? p) {
     switch (p?.toLowerCase()) {
       case 'urgent':
-      case 'critical': return _red;
-      case 'high':     return _orange;
-      case 'medium':   return Colors.blue;
-      default:         return _medium;
+      case 'critical':
+        return _red;
+      case 'high':
+        return _orange;
+      case 'medium':
+        return Colors.blue;
+      default:
+        return _medium;
     }
   }
 
   String _statusLabel(String s) {
     switch (s) {
-      case 'pending_acceptance': return 'Awaiting your response';
-      case 'assigned':  return 'Ready to start ride';
-      case 'arrived':   return 'Arrived at scene';
-      case 'transporting': return 'Transporting patient';
-      case 'delivered': return 'Patient delivered';
-      case 'completed': return 'Mission complete';
-      default: return s;
+      case 'pending_acceptance':
+        return 'Awaiting your response';
+      case 'assigned':
+        return 'Ready to start ride';
+      case 'arrived':
+        return 'Arrived at scene';
+      case 'transporting':
+        return 'Transporting patient';
+      case 'delivered':
+        return 'Patient delivered';
+      case 'completed':
+        return 'Mission complete';
+      default:
+        return s;
     }
   }
 
   int _timelineIndex(String s) {
     switch (s) {
       case 'pending_acceptance':
-      case 'assigned':    return 0;
-      case 'arrived':     return 2;
-      case 'transporting':return 4;
-      case 'delivered':   return 5;
-      case 'completed':   return 6;
-      default:            return 0;
+      case 'assigned':
+        return 0;
+      case 'arrived':
+        return 2;
+      case 'transporting':
+        return 4;
+      case 'delivered':
+        return 5;
+      case 'completed':
+        return 6;
+      default:
+        return 0;
     }
   }
 
@@ -1164,20 +1655,18 @@ class _DriverIncidentDetailScreenState
     switch (s) {
       case 'assigned':
       case 'pending_acceptance':
-        return _StatusBannerConfig(
-            _orange, Icons.local_shipping_rounded,
+        return _StatusBannerConfig(_orange, Icons.local_shipping_rounded,
             'Tap "Start Ride" to navigate to the incident scene.');
       case 'arrived':
-        return _StatusBannerConfig(
-            _blue, Icons.local_hospital_rounded,
+        return _StatusBannerConfig(_blue, Icons.local_hospital_rounded,
             'Tap "Enable Hospital Route" to find the nearest hospital.');
       case 'transporting':
         return _StatusBannerConfig(
-            Colors.purple, Icons.directions_car_rounded,
+            Colors.purple,
+            Icons.directions_car_rounded,
             'Patient on board. Navigate to ${_selectedHospital?.name ?? "hospital"}.');
       case 'delivered':
-        return _StatusBannerConfig(
-            _green, Icons.check_circle_rounded,
+        return _StatusBannerConfig(_green, Icons.check_circle_rounded,
             'Patient delivered! Tap "Complete Mission" to close.');
       default:
         return _StatusBannerConfig(_medium, Icons.info_rounded, '');
@@ -1216,6 +1705,16 @@ class _DriverIncidentDetailScreenState
         Text(msg),
       ]),
       backgroundColor: _green,
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ));
+  }
+
+  void _showSnackBar(String msg, Color color) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: color,
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     ));
@@ -1323,9 +1822,7 @@ class _HospitalTile extends StatelessWidget {
               width: 36,
               height: 36,
               decoration: BoxDecoration(
-                color: isClosest
-                    ? _green
-                    : (isSelected ? _blue : _medium),
+                color: isClosest ? _green : (isSelected ? _blue : _medium),
                 shape: BoxShape.circle,
               ),
               child: Center(
@@ -1371,7 +1868,7 @@ class _HospitalTile extends StatelessWidget {
                     children: [
                       Icon(Icons.straighten_rounded, size: 13, color: _medium),
                       const SizedBox(width: 4),
-                      Text('${hospital.distance} km',
+                      Text('${hospital.distance.toStringAsFixed(1)} km',
                           style:
                               const TextStyle(color: _medium, fontSize: 12)),
                       const SizedBox(width: 12),

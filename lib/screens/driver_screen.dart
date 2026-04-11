@@ -203,6 +203,7 @@ class _DriverScreenState extends State<DriverScreen>
     });
   }
 
+
   // ── Status badge with live countdown for pending incidents ───────────────
   Widget _buildStatusBadge(Incident incident) {
     final incidentId = incident.id;

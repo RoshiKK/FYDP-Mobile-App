@@ -38,6 +38,43 @@ class DriverService {
     }
   }
 
+
+  // ─── NEW: Request hospital assignment ────────────────────────────────────
+  static Future<Map<String, dynamic>> requestHospitalAssignment(
+    String incidentId, {
+    required String hospitalId,
+    required String hospitalName,
+    required String eta,
+    required String distance,
+  }) async {
+    try {
+      print('🏥 Requesting hospital assignment: $incidentId');
+      print('   Hospital: $hospitalName ($hospitalId)');
+      print('   ETA: $eta min, Distance: $distance km');
+
+      final data = {
+        'hospitalId': hospitalId,
+        'hospitalName': hospitalName,
+        'eta': eta,
+        'distance': distance,
+      };
+
+      final response = await ApiService.post(
+        '/incidents/$incidentId/request-hospital',
+        data,
+      );
+
+      print('📥 Hospital request response: ${response['success']}');
+      return response;
+    } catch (e) {
+      print('❌ Error requesting hospital: $e');
+      return {
+        'success': false,
+        'error': 'Failed to request hospital: $e',
+      };
+    }
+  }
+
 static Future<Map<String, dynamic>> updatePatientPickupStatus(
   String incidentId, 
   String pickupStatus, 

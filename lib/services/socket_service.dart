@@ -9,7 +9,7 @@ class SocketService {
   static String? _pendingDriverId;
   static String? _pendingDepartmentName;
   static String? _pendingAdminId;
-  
+  static String? _pendingHospitalId;  
 
   // ─── INITIALIZE ──────────────────────────────────────────────────────────
 
@@ -32,27 +32,31 @@ class SocketService {
 
     _socket!.connect();
 
-    _socket!.onConnect((_) {
-      _isInitialized = true;
-      print('✅ Socket CONNECTED! ID: ${_socket!.id}');
+   _socket!.onConnect((_) {
+  _isInitialized = true;
+  print('✅ Socket CONNECTED! ID: ${_socket!.id}');
 
-      // ✅ KEY FIX: Re-join all rooms on every connect/reconnect
-      // This handles the case where socket disconnects and gets a new ID
-      if (_pendingDriverId != null) {
-        _socket!.emit('join_driver', _pendingDriverId);
-        print('🚗 Auto-rejoined driver room: driver_$_pendingDriverId');
-      }
+  if (_pendingDriverId != null) {
+    _socket!.emit('join_driver', _pendingDriverId);
+    print('🚗 Auto-rejoined driver room: driver_$_pendingDriverId');
+  }
 
-      if (_pendingDepartmentName != null) {
-        _socket!.emit('join_department', _pendingDepartmentName);
-        print('🏢 Auto-rejoined department room: $_pendingDepartmentName');
-      }
+  if (_pendingDepartmentName != null) {
+    _socket!.emit('join_department', _pendingDepartmentName);
+    print('🏢 Auto-rejoined department room: $_pendingDepartmentName');
+  }
 
-      if (_pendingAdminId != null) {
-        _socket!.emit('join_admin', _pendingAdminId);
-        print('👮 Auto-rejoined admin room: $_pendingAdminId');
-      }
-    });
+  if (_pendingAdminId != null) {
+    _socket!.emit('join_admin', _pendingAdminId);
+    print('👮 Auto-rejoined admin room: $_pendingAdminId');
+  }
+
+
+  if (_pendingHospitalId != null) {
+    _socket!.emit('join_hospital', _pendingHospitalId);
+    print('🏥 Auto-rejoined hospital room: hospital_$_pendingHospitalId');
+  }
+});
 
     _socket!.onConnectError((err) {
       print('❌ Socket CONNECT ERROR: $err');
@@ -344,6 +348,47 @@ class SocketService {
     });
   }
 
+
+  // Add to SocketService class
+
+static void onHospitalRequest(Function(Map<String, dynamic>) callback) {
+  _socket?.off('hospitalRequest');
+  _socket?.on('hospitalRequest', (data) {
+    print('🏥 Hospital request received!');
+    print('📦 Data: $data');
+    callback(Map<String, dynamic>.from(data));
+  });
+}
+
+static void onHospitalResponse(Function(Map<String, dynamic>) callback) {
+  _socket?.off('hospitalResponse');
+  _socket?.on('hospitalResponse', (data) {
+    print('🏥 Hospital response received!');
+    print('📦 Data: $data');
+    callback(Map<String, dynamic>.from(data));
+  });
+}
+
+// Add hospital room joining
+static void joinHospitalRoom(String hospitalId) {
+  print('🏥 joinHospitalRoom called with: $hospitalId');
+  
+  // Store for reconnect — same pattern as driver/department
+  _pendingHospitalId = hospitalId;
+
+  if (_socket == null) {
+    print('❌ joinHospitalRoom: socket is null');
+    return;
+  }
+
+  if (_socket!.connected) {
+    _socket!.emit('join_hospital', hospitalId);
+    print('🏥 Emitted join_hospital immediately for: $hospitalId');
+  } else {
+    print('⏳ Socket not connected yet — will join hospital room on connect');
+  }
+}
+
   static void listenToAmbulanceLocation(Function(Map) onLocationUpdate) {
     _socket?.on('ambulance_moving', (data) => onLocationUpdate(data));
   }
@@ -356,6 +401,57 @@ class SocketService {
     _socket?.on('case_completed', (data) => onComplete(data));
   }
 
+  static void emitDriverLocation(String incidentId, double lat, double lng) {
+  _socket?.emit('driverLocationUpdate', {
+    'incidentId': incidentId,
+    'latitude': lat,
+    'longitude': lng,
+    'timestamp': DateTime.now().toIso8601String(),
+  });
+  print('📍 Emitted driver location: $lat, $lng for incident: $incidentId');
+}
+
+static void emitDriverArrivedAtHospital(String incidentId, String hospitalName) {
+  _socket?.emit('driverArrivedAtHospital', {
+    'incidentId': incidentId,
+    'hospitalName': hospitalName,
+    'arrivedAt': DateTime.now().toIso8601String(),
+  });
+  print('🏥 Emitted driver arrived at hospital for incident: $incidentId');
+}
+
+static void onDriverLocationUpdate(Function(Map<String, dynamic>) callback) {
+  _socket?.off('driverLocationUpdate');
+  _socket?.on('driverLocationUpdate', (data) {
+    print('📍 Driver location update received: $data');
+    try {
+      callback(Map<String, dynamic>.from(data));
+    } catch (e) {
+      print('❌ onDriverLocationUpdate error: $e');
+    }
+  });
+}
+
+static void onDriverArrivedAtHospital(Function(Map<String, dynamic>) callback) {
+  _socket?.off('driverArrivedAtHospital');
+  _socket?.on('driverArrivedAtHospital', (data) {
+    print('🏥 Driver arrived at hospital notification received: $data');
+    try {
+      callback(Map<String, dynamic>.from(data));
+    } catch (e) {
+      print('❌ onDriverArrivedAtHospital error: $e');
+    }
+  });
+}
+
+static void removeHospitalListeners() {
+  _socket?.off('hospitalRequest');
+  _socket?.off('hospitalResponse');
+  _socket?.off('driverLocationUpdate');
+  _socket?.off('driverArrivedAtHospital');
+}
+
+
   // ─── UTILS ────────────────────────────────────────────────────────────────
 
   static bool get isConnected => _socket?.connected ?? false;
@@ -363,13 +459,13 @@ class SocketService {
   static String? get socketId => _socket?.id;
 
   /// Call when user logs out — clears stored IDs so rooms aren't rejoined
-  static void clearRoomIds() {
-    _pendingDriverId = null;
-    _pendingDepartmentName = null;
-    _pendingAdminId = null;
-    print('🧹 Cleared all pending room IDs');
-  }
-
+ static void clearRoomIds() {
+  _pendingDriverId = null;
+  _pendingDepartmentName = null;
+  _pendingAdminId = null;
+  _pendingHospitalId = null; // ✅ ADD
+  print('🧹 Cleared all pending room IDs');
+}
   static void disconnect() {
     clearRoomIds();
     _socket?.disconnect();
