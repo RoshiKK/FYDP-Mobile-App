@@ -10,6 +10,7 @@ class SocketService {
   static String? _pendingDepartmentName;
   static String? _pendingAdminId;
   static String? _pendingHospitalId;  
+  static String? _pendingCitizenId;
 
   // ─── INITIALIZE ──────────────────────────────────────────────────────────
 
@@ -56,6 +57,11 @@ class SocketService {
     _socket!.emit('join_hospital', _pendingHospitalId);
     print('🏥 Auto-rejoined hospital room: hospital_$_pendingHospitalId');
   }
+
+  if (_pendingCitizenId != null) {
+  _socket!.emit('join_citizen', _pendingCitizenId);
+  print('👤 Auto-rejoined citizen room: citizen_$_pendingCitizenId');
+}
 });
 
     _socket!.onConnectError((err) {
@@ -145,6 +151,59 @@ class SocketService {
       print('⏳ Not connected yet — will join admin room on connect');
     }
   }
+
+  static void joinCitizenRoom(String citizenId) {
+  print('👤 joinCitizenRoom called with: $citizenId');
+  _pendingCitizenId = citizenId;
+
+  if (_socket == null) return;
+
+  if (_socket!.connected) {
+    _socket!.emit('join_citizen', citizenId);
+    print('👤 Emitted join_citizen for: $citizenId');
+  } else {
+    print('⏳ Not connected yet — will join citizen room on connect');
+  }
+}
+static void onIncidentRejected(Function(Map<String, dynamic>) callback) {
+  _socket?.off('incidentRejected');
+  _socket?.on('incidentRejected', (data) {
+    print('❌ incidentRejected received: $data');
+    try {
+      callback(Map<String, dynamic>.from(data));
+    } catch (e) {
+      print('❌ onIncidentRejected error: $e');
+    }
+  });
+}
+
+static void onIncidentApprovedForCitizen(Function(Map<String, dynamic>) callback) {
+  _socket?.off('incidentUpdated');
+  _socket?.on('incidentUpdated', (data) {
+    try {
+      callback(Map<String, dynamic>.from(data));
+    } catch (e) {}
+  });
+}
+
+static void removeCitizenListeners() {
+  _socket?.off('incidentRejected');
+  _socket?.off('incidentUpdated');
+}
+
+// Add to SocketService class
+static void onCaseDelivered(Function(Map<String, dynamic>) callback) {
+  _socket?.off('caseDelivered');
+  _socket?.on('caseDelivered', (data) {
+    print('📦 Case delivered event received!');
+    print('📦 Data: $data');
+    try {
+      callback(Map<String, dynamic>.from(data));
+    } catch (e) {
+      print('❌ onCaseDelivered callback error: $e');
+    }
+  });
+}
 
   // ─── DRIVER LISTENERS ─────────────────────────────────────────────────────
 

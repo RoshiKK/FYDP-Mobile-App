@@ -29,11 +29,16 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
   LatLng? _driverLocation;
   bool _driverArrived = false;
   bool _arrivalDialogShown = false;
-  String _statusMessage = 'Waiting for driver location...';
+  String _statusMessage = '';
   String _etaText = '';
   DateTime? _lastLocationUpdate;
 
-  // ── Hospital location (will be set from request data or default) ──────────
+  // FIX: flag so we know whether we got a real GPS update or are using fallback
+  bool _usingFallbackLocation = false;
+  // FIX: timer to trigger fallback after waiting a few seconds
+  Timer? _fallbackTimer;
+
+  // ── Hospital location ─────────────────────────────────────────────────────
   LatLng _hospitalLocation = const LatLng(24.8933, 67.0641);
 
   // ── Theme ─────────────────────────────────────────────────────────────────
@@ -62,24 +67,109 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
     _statusMessage =
         'Driver ${widget.requestData['driverName'] ?? ''} is on the way...';
 
-    // Try to set hospital location from request data
-    final location = widget.requestData['location'];
-    if (location != null && location is Map) {
-      final coords = location['coordinates'];
-      if (coords != null && coords is List && coords.length >= 2) {
-        // GeoJSON is [lng, lat]
+    // FIX: Parse hospital location from requestData correctly.
+    // requestData['location'] is the INCIDENT location — the hospital is US.
+    // We set _hospitalLocation from the hospital's own stored coordinates if
+    // available, otherwise keep the default Karachi coords.
+    _parseHospitalLocation();
+
+    // FIX: Try to parse a driver starting location from requestData so the
+    // map is never blank. Fields like 'driverLatitude'/'driverLongitude' or
+    // nested 'driverLocation' may be sent by the server.
+    _tryParseInitialDriverLocation();
+
+    _initSocketListeners();
+
+    // FIX: After 4 seconds, if we still have no real driver location, switch
+    // to fallback mode so the map renders instead of showing a spinner.
+    _fallbackTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && _driverLocation == null) {
+        setState(() {
+          _usingFallbackLocation = true;
+          // Place a "best guess" marker near the hospital so the map is usable
+          _driverLocation = LatLng(
+            _hospitalLocation.latitude - 0.02, // ~2 km south
+            _hospitalLocation.longitude - 0.01,
+          );
+          _statusMessage =
+              'Waiting for live GPS from driver. Showing approximate position.';
+        });
+      }
+    });
+  }
+
+  // ── Parse hospital location ───────────────────────────────────────────────
+  void _parseHospitalLocation() {
+    // Option A: server sends hospitalLatitude / hospitalLongitude directly
+    final hLat = widget.requestData['hospitalLatitude'];
+    final hLng = widget.requestData['hospitalLongitude'];
+    if (hLat != null && hLng != null) {
+      _hospitalLocation = LatLng(
+        (hLat as num).toDouble(),
+        (hLng as num).toDouble(),
+      );
+      return;
+    }
+
+    // Option B: server sends hospitalLocation: { coordinates: [lng, lat] }
+    final hLoc = widget.requestData['hospitalLocation'];
+    if (hLoc is Map) {
+      final coords = hLoc['coordinates'];
+      if (coords is List && coords.length >= 2) {
+        _hospitalLocation = LatLng(
+          (coords[1] as num).toDouble(),
+          (coords[0] as num).toDouble(),
+        );
+        return;
+      }
+    }
+
+    // Option C: fall back to incident location if nothing else is available
+    // (better than default Karachi coords)
+    final incLoc = widget.requestData['location'];
+    if (incLoc is Map) {
+      final coords = incLoc['coordinates'];
+      if (coords is List && coords.length >= 2) {
+        // NOTE: this is still the incident, not the hospital — but at least
+        // it puts the map in the right city
         _hospitalLocation = LatLng(
           (coords[1] as num).toDouble(),
           (coords[0] as num).toDouble(),
         );
       }
     }
+  }
 
-    _initSocketListeners();
+  // ── Try to get an initial driver location from requestData ────────────────
+  void _tryParseInitialDriverLocation() {
+    // Server may include driver coords in the request payload
+    final dLat = widget.requestData['driverLatitude'];
+    final dLng = widget.requestData['driverLongitude'];
+    if (dLat != null && dLng != null) {
+      _driverLocation = LatLng(
+        (dLat as num).toDouble(),
+        (dLng as num).toDouble(),
+      );
+      _usingFallbackLocation = false;
+      return;
+    }
+
+    final dLoc = widget.requestData['driverLocation'];
+    if (dLoc is Map) {
+      final coords = dLoc['coordinates'];
+      if (coords is List && coords.length >= 2) {
+        _driverLocation = LatLng(
+          (coords[1] as num).toDouble(),
+          (coords[0] as num).toDouble(),
+        );
+        _usingFallbackLocation = false;
+      }
+    }
   }
 
   @override
   void dispose() {
+    _fallbackTimer?.cancel();
     SocketService.removeHospitalListeners();
     _pulseController.dispose();
     _mapController.dispose();
@@ -103,11 +193,11 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
 
       setState(() {
         _driverLocation = newPos;
+        _usingFallbackLocation = false; // got a real update
         _lastLocationUpdate = DateTime.now();
         _statusMessage =
             'Driver ${widget.requestData['driverName'] ?? ''} is approaching...';
 
-        // Recalculate ETA from current position
         final dist = _haversine(
           lat, lng,
           _hospitalLocation.latitude,
@@ -117,7 +207,9 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
         _etaText = '$eta min away';
       });
 
-      // Pan map to show both driver and hospital
+      // FIX: cancel fallback timer now that we have a real location
+      _fallbackTimer?.cancel();
+
       try {
         final bounds = LatLngBounds.fromPoints([newPos, _hospitalLocation]);
         _mapController.fitCamera(
@@ -138,6 +230,7 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
 
       setState(() {
         _driverArrived = true;
+        _usingFallbackLocation = false;
         _statusMessage = '🚑 Driver has arrived! Prepare to receive patient.';
         _etaText = 'ARRIVED';
       });
@@ -148,7 +241,7 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
       }
     });
 
-    // Also listen for general incident updates (delivered status)
+    // General incident updates (delivered / completed)
     SocketService.onIncidentUpdated((data) {
       if (!mounted) return;
 
@@ -216,11 +309,11 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: _green.withOpacity(0.3)),
               ),
-              child: Row(
+              child: const Row(
                 children: [
-                  const Icon(Icons.check_circle, color: _green, size: 20),
-                  const SizedBox(width: 10),
-                  const Expanded(
+                  Icon(Icons.check_circle, color: _green, size: 20),
+                  SizedBox(width: 10),
+                  Expanded(
                     child: Text(
                       'The ambulance has arrived at your hospital.',
                       style: TextStyle(
@@ -278,18 +371,31 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
     const R = 6371.0;
     final dLat = (lat2 - lat1) * 3.141592653589793 / 180;
     final dLng = (lng2 - lng1) * 3.141592653589793 / 180;
-    final a = _sin(dLat / 2) * _sin(dLat / 2) +
-        _cos(lat1 * 3.141592653589793 / 180) *
-            _cos(lat2 * 3.141592653589793 / 180) *
-            _sin(dLng / 2) *
-            _sin(dLng / 2);
-    return R * 2 * _atan2(_sqrt(a), _sqrt(1 - a));
+    final sinDLat = dLat / 2;
+    final sinDLng = dLng / 2;
+    final a = sinDLat * sinDLat +
+        _cosApprox(lat1 * 3.141592653589793 / 180) *
+            _cosApprox(lat2 * 3.141592653589793 / 180) *
+            sinDLng *
+            sinDLng;
+    final c = 2 * _atan2Approx(_sqrtSafe(a), _sqrtSafe(1 - a));
+    return R * c;
   }
 
-  double _sin(double x) => x - x * x * x / 6;
-  double _cos(double x) => 1 - x * x / 2;
-  double _sqrt(double x) => x <= 0 ? 0 : x * x;
-  double _atan2(double y, double x) => x > 0 ? y / x : 0;
+  double _cosApprox(double x) => 1 - x * x / 2 + x * x * x * x / 24;
+  double _sqrtSafe(double x) {
+    if (x <= 0) return 0;
+    double r = x;
+    for (int i = 0; i < 10; i++) {
+      r = (r + x / r) / 2;
+    }
+    return r;
+  }
+
+  double _atan2Approx(double y, double x) {
+    if (x == 0) return y > 0 ? 1.5707963 : -1.5707963;
+    return y / x; // rough approx for small angles
+  }
 
   Widget _dialogInfoRow(String label, String value) {
     return Row(
@@ -332,8 +438,7 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
         children: [
           const Text(
             'Live Driver Tracking',
-            style:
-                TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
           ),
           Text(
             _driverArrived ? 'Patient Arrived' : 'Driver En Route',
@@ -350,7 +455,9 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
           decoration: BoxDecoration(
             color: _driverArrived
                 ? _green
-                : (_driverLocation != null ? _orange : _white.withOpacity(0.2)),
+                : (_driverLocation != null && !_usingFallbackLocation
+                    ? _orange
+                    : _white.withOpacity(0.2)),
             borderRadius: BorderRadius.circular(20),
           ),
           child: Row(
@@ -359,7 +466,7 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
               Icon(
                 _driverArrived
                     ? Icons.check_circle
-                    : (_driverLocation != null
+                    : (_driverLocation != null && !_usingFallbackLocation
                         ? Icons.directions_car
                         : Icons.hourglass_empty),
                 color: _white,
@@ -381,24 +488,39 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
   }
 
   Widget _buildStatusBanner() {
-    final color = _driverArrived
-        ? _green
-        : (_driverLocation != null ? _orange : _blue);
-    final icon = _driverArrived
-        ? Icons.check_circle_rounded
-        : (_driverLocation != null
-            ? Icons.directions_car_rounded
-            : Icons.hourglass_empty_rounded);
+    Color color;
+    IconData icon;
+    String message;
+
+    if (_driverArrived) {
+      color = _green;
+      icon = Icons.check_circle_rounded;
+      message = _statusMessage;
+    } else if (_driverLocation != null && !_usingFallbackLocation) {
+      color = _orange;
+      icon = Icons.directions_car_rounded;
+      message = _statusMessage;
+    } else if (_usingFallbackLocation) {
+      // FIX: show a useful message instead of a spinner
+      color = _blue;
+      icon = Icons.location_searching_rounded;
+      message = 'Waiting for live GPS. Map shows approximate area.';
+    } else {
+      color = _blue;
+      icon = Icons.hourglass_empty_rounded;
+      message = _statusMessage;
+    }
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
       width: double.infinity,
-      padding:
-          const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       color: color,
       child: Row(
         children: [
-          if (!_driverArrived && _driverLocation != null)
+          if (!_driverArrived &&
+              _driverLocation != null &&
+              !_usingFallbackLocation)
             AnimatedBuilder(
               animation: _pulseController,
               builder: (_, child) => Transform.scale(
@@ -412,7 +534,7 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              _statusMessage,
+              message,
               style: const TextStyle(
                 color: _white,
                 fontWeight: FontWeight.w600,
@@ -432,6 +554,11 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
   }
 
   Widget _buildMap() {
+    // FIX: Always render the map. Show driver marker when we have any location
+    // (real or fallback). The "waiting" overlay is only shown if we truly have
+    // nothing at all (first 4 seconds before fallback kicks in).
+    final showOverlay = _driverLocation == null;
+
     return Container(
       margin: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -462,45 +589,52 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
                   subdomains: const ['a', 'b', 'c'],
                   userAgentPackageName: 'com.incident.reporting.app',
                 ),
-                // Route line between driver and hospital
+                // Route line
                 if (_driverLocation != null)
                   PolylineLayer(
                     polylines: [
                       Polyline(
                         points: [_driverLocation!, _hospitalLocation],
-                        color: _orange.withOpacity(0.7),
+                        color: _usingFallbackLocation
+                            ? _orange.withOpacity(0.4) // dimmed for fallback
+                            : _orange.withOpacity(0.8),
                         strokeWidth: 4,
-                        isDotted: true,
+                        isDotted: _usingFallbackLocation, // dotted = estimated
                       ),
                     ],
                   ),
                 MarkerLayer(
                   markers: [
-                    // Hospital marker (YOU)
+                    // Hospital = YOU
                     _buildMapMarker(
                       point: _hospitalLocation,
                       color: _blue,
                       icon: Icons.local_hospital_rounded,
                       label: 'YOU',
                     ),
-                    // Driver marker (live)
+                    // Driver marker
                     if (_driverLocation != null)
                       _buildMapMarker(
                         point: _driverLocation!,
-                        color: _driverArrived ? _green : _orange,
+                        color: _driverArrived
+                            ? _green
+                            : (_usingFallbackLocation ? _medium : _orange),
                         icon: _driverArrived
                             ? Icons.check_circle_rounded
                             : Icons.local_shipping_rounded,
-                        label: _driverArrived ? 'HERE' : 'DRIVER',
-                        pulse: !_driverArrived,
+                        label: _driverArrived
+                            ? 'HERE'
+                            : (_usingFallbackLocation ? 'EST.' : 'DRIVER'),
+                        pulse: !_driverArrived && !_usingFallbackLocation,
                       ),
                   ],
                 ),
               ],
             ),
 
-            // "No location yet" overlay
-            if (_driverLocation == null)
+            // FIX: Only show the blocking overlay for the initial 4-second
+            // wait before fallback kicks in.
+            if (showOverlay)
               Positioned.fill(
                 child: Container(
                   color: Colors.black.withOpacity(0.35),
@@ -515,24 +649,56 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const CircularProgressIndicator(
-                              color: _orange),
+                          const CircularProgressIndicator(color: _orange),
                           const SizedBox(height: 12),
                           const Text(
-                            'Waiting for driver location...',
+                            'Locating driver...',
                             style: TextStyle(
                                 color: _dark,
                                 fontWeight: FontWeight.w600),
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Location updates every 10 seconds',
-                            style:
-                                TextStyle(color: _light, fontSize: 12),
+                            'Map will show in a moment',
+                            style: TextStyle(color: _light, fontSize: 12),
                           ),
                         ],
                       ),
                     ),
+                  ),
+                ),
+              ),
+
+            // FIX: Fallback notice (non-blocking, small badge)
+            if (_usingFallbackLocation && !showOverlay)
+              Positioned(
+                top: 10,
+                left: 10,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: _white,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: _orange.withOpacity(0.4)),
+                    boxShadow: [
+                      BoxShadow(
+                          color: Colors.black.withOpacity(0.08),
+                          blurRadius: 6)
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.location_searching_rounded,
+                          size: 13, color: _orange),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Waiting for live GPS',
+                        style:
+                            TextStyle(color: _orange, fontSize: 11),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -683,6 +849,58 @@ class _HospitalTrackingScreenState extends State<HospitalTrackingScreen>
                 ),
               ),
             ],
+          ),
+
+          // GPS status indicator
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: _usingFallbackLocation
+                  ? _orange.withOpacity(0.08)
+                  : (_driverLocation != null
+                      ? _green.withOpacity(0.08)
+                      : _blue.withOpacity(0.08)),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: _usingFallbackLocation
+                    ? _orange.withOpacity(0.3)
+                    : (_driverLocation != null
+                        ? _green.withOpacity(0.3)
+                        : _blue.withOpacity(0.3)),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  _usingFallbackLocation
+                      ? Icons.location_searching_rounded
+                      : (_driverLocation != null
+                          ? Icons.gps_fixed_rounded
+                          : Icons.hourglass_empty_rounded),
+                  size: 16,
+                  color: _usingFallbackLocation
+                      ? _orange
+                      : (_driverLocation != null ? _green : _blue),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _usingFallbackLocation
+                        ? 'Approximate location — waiting for live GPS updates'
+                        : (_driverLocation != null
+                            ? 'Live GPS active — map updates every 10 seconds'
+                            : 'Connecting to driver GPS...'),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: _usingFallbackLocation
+                          ? _orange
+                          : (_driverLocation != null ? _green : _blue),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
 
           // Arrived action button

@@ -2407,23 +2407,23 @@ Future<void> _checkForNewIncidents() async {
   }
 }
 
-  void _rejectIncident(Incident incident) async {
-    final reason = await _showRejectionReasonDialog();
-    if (reason == null || reason.isEmpty) return;
-    try {
-      final result =
-          await AdminService.rejectIncident(incident.id, reason);
-      if (result['success']) {
-        await _loadDashboardData();
-        _showSnack('Incident rejected', successGreen);
-      } else {
-        _showSnack('Error: ${result['error']}', primaryRed);
-      }
-    } catch (e) {
-      _showSnack('Error: $e', primaryRed);
+ void _rejectIncident(Incident incident) async {
+  final reason = await _showRejectionReasonDialog();
+  if (reason == null || reason.isEmpty) return;
+  try {
+    final result = await AdminService.rejectIncident(incident.id, reason);
+    print('🔴 Result in dashboard: $result');  // ADD THIS
+    if (result['success'] == true) {           // FIX: was result['success']
+      await _loadDashboardData();
+      _showSnack('Incident rejected', successGreen);
+    } else {
+      _showSnack('Error: ${result['error'] ?? result['message']}', primaryRed);
     }
+  } catch (e) {
+    print('❌ _rejectIncident threw: $e');
+    _showSnack('Error: $e', primaryRed);
   }
-
+}
   void _assignToDepartment(Incident incident, String department) async {
     try {
       final result =

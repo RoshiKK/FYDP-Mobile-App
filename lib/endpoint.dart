@@ -5,7 +5,7 @@ class ApiEndpoints {
   // static const String baseUrl = 'http://localhost:5000';
   // static const String baseUrl = 'http://192.168.10.7:5000';
   //   static const String baseUrl = 'http://172.16.0.70:5000';
-static const String baseUrl = 'http://192.168.10.4:5000';
+static const String baseUrl = 'http://192.168.10.10:5000';
 
   // static const String baseUrl = 'http://172.16.0.14:5000';
 

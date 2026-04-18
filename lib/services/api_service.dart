@@ -11,7 +11,7 @@ import 'network_service.dart';
 class ApiService {
   // static String _baseUrl = 'http://10.0.2.2:5000';
   // static String _baseUrl = 'http://192.168.10.7:5000';
-   static String _baseUrl = 'http://192.168.10.4:5000';
+   static String _baseUrl = 'http://192.168.10.10:5000';
   // static  String _baseUrl = 'http://172.16.0.70:5000';
 
   // static String _baseUrl = 'http://172.16.0.14:5000';

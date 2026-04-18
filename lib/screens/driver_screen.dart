@@ -1120,21 +1120,18 @@ class _DriverScreenState extends State<DriverScreen>
 
   Future<void> _handleIncidentResponse(
     Incident incident, String response) async {
-  setState(() {
-    _showNewIncidentBanner = false;
-  });
+  setState(() => _showNewIncidentBanner = false);
  
   if (response == 'accept') {
-    // ── Show loading while calling API ────────────────────────────────────
     setState(() => _isLoading = true);
  
     try {
       final result = await DriverService.acceptIncident(incident.id);
  
-      setState(() => _isLoading = false);
+      // ✅ FIX: clear loading BEFORE pushing the new screen
+      if (mounted) setState(() => _isLoading = false);
  
       if (result['success'] == true) {
-        // ── Show success banner ────────────────────────────────────────
         setState(() {
           _assignmentData = {
             'message': 'Incident accepted! Starting navigation...',
@@ -1142,9 +1139,6 @@ class _DriverScreenState extends State<DriverScreen>
           _showAssignmentBanner = true;
         });
  
-        // ── Navigate to incident detail screen ────────────────────────
-        // Pass BOTH currentLocation (live GPS) and driverLocation (stored)
-        // so the detail screen always has something to work with.
         if (mounted) {
           await Navigator.push(
             context,
@@ -1160,22 +1154,21 @@ class _DriverScreenState extends State<DriverScreen>
           );
         }
  
-        // ── Refresh list when returning from detail screen ────────────
-        await _loadDriverData();
+        // Refresh data after returning — _isLoading already false
+        if (mounted) await _loadDriverData();
       } else {
-        _showErrorSnackBar(
-            result['error'] ?? 'Failed to accept incident');
+        _showErrorSnackBar(result['error'] ?? 'Failed to accept incident');
       }
     } catch (e) {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
       _showErrorSnackBar('Error accepting incident: $e');
     }
   } else {
-    // ── REJECT ────────────────────────────────────────────────────────
+    // REJECT
     try {
       await DriverService.rejectIncident(incident.id, 'Driver rejected');
       _showSuccessSnackBar('Incident rejected');
-      await _loadDriverData();
+      if (mounted) await _loadDriverData();
     } catch (e) {
       _showErrorSnackBar('Error rejecting incident: $e');
     }

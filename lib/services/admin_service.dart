@@ -32,26 +32,20 @@ class AdminService {
     return {'success': false, 'error': '$e'};
   }
 }
-  static Future<Map<String, dynamic>> rejectIncident(
-    String incidentId, 
-    String reason,
-  ) async {
-    try {
-      final response = await ApiService.put(
-        '/incidents/$incidentId/reject',
-        {'reason': reason},
-      );
-      
-      return response;
-    } catch (e) {
-      print('❌ AdminService: Error rejecting incident - $e');
-      return {
-        'success': false,
-        'error': 'Failed to reject incident: $e',
-      };
-    }
+ static Future<Map<String, dynamic>> rejectIncident(String incidentId, String reason) async {
+  try {
+    print('🔴 Rejecting incident: $incidentId with reason: $reason');
+    final response = await ApiService.put(
+      '/incidents/$incidentId/reject',
+      {'reason': reason},
+    );
+    print('🔴 Reject response: $response');
+    return response;
+  } catch (e) {
+    print('❌ rejectIncident error: $e');
+    return {'success': false, 'error': e.toString()};
   }
-
+}
   static Future<Map<String, dynamic>> bulkApproveIncidents(
   List<String> incidentIds, {
   required String department, // Make department required for bulk approve

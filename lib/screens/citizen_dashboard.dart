@@ -6,6 +6,7 @@ import 'package:incident_reporting_app/services/incident_service.dart';
 import 'package:incident_reporting_app/services/navigation_service.dart';
 import 'package:incident_reporting_app/constants/route_names.dart';
 import 'package:incident_reporting_app/models/incident_model.dart';
+import 'package:incident_reporting_app/services/socket_service.dart';
 import 'package:intl/intl.dart';
 // import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -60,25 +61,185 @@ List<Marker> _mapMarkers = [];
 List<Polyline> _mapPolylines = [];
 static const LatLng _defaultLocation = LatLng(24.8607, 67.0011);
 
+ @override
+void initState() {
+  super.initState();
+  _animController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 800),
+  );
+  _fadeAnim = CurvedAnimation(parent: _animController, curve: Curves.easeOutQuint);
+  _loadUser();
+  _loadCases();
+  _initializeCitizenSocket(); // replaces SocketService.initialize() + _initSocketListeners()
+}
+
   @override
-  void initState() {
-    super.initState();
-    _animController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-    );
-    _fadeAnim = CurvedAnimation(parent: _animController, curve: Curves.easeOutQuint);
-    _loadUser();
+void dispose() {
+  SocketService.removeCitizenListeners();
+  _mapController.dispose();
+  _animController.dispose();
+  super.dispose();
+}
+
+void _initSocketListeners() {
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    // Read directly from provider — no async needed
+    final auth = context.read<AuthProvider>();
+    final user = auth.user;
+    final userId = user?['_id'] ?? user?['id'];
+    print('👤 Citizen userId: $userId');
+    
+    if (userId != null) {
+      SocketService.joinCitizenRoom(userId.toString());
+    } else {
+      // Fallback: wait for provider to update
+      Future.delayed(const Duration(milliseconds: 500), () {
+        final retryAuth = context.read<AuthProvider>();
+        final retryUser = retryAuth.user;
+        final retryId = retryUser?['_id'] ?? retryUser?['id'];
+        print('👤 Retry userId: $retryId');
+        if (retryId != null && mounted) {
+          SocketService.joinCitizenRoom(retryId.toString());
+        }
+      });
+    }
+  });
+
+  SocketService.onIncidentRejected((data) {
+    if (!mounted) return;
     _loadCases();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Row(
+          children: [
+            Icon(Icons.cancel_rounded, color: Colors.white),
+            SizedBox(width: 8),
+            Expanded(child: Text('Your incident report was rejected')),
+          ],
+        ),
+        backgroundColor: const Color(0xFFC62828),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 5),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
+  });
+
+
+
+
+  SocketService.onIncidentApprovedForCitizen((_) {
+    if (mounted) _loadCases();
+  });
+}
+
+Future<void> _initializeCitizenSocket() async {
+  SocketService.initialize();
+
+  // Wait for user to load first
+  final auth = context.read<AuthProvider>();
+  final user = auth.user;
+  final userId = user?['_id'] ?? user?['id'];
+
+  print('👤 Citizen userId: $userId');
+
+  if (userId != null) {
+    SocketService.joinCitizenRoom(userId.toString());
   }
 
-  @override
-  void dispose() {
-    _mapController.dispose();
-    _animController.dispose();
-    super.dispose();
-  }
+  // Register listeners after socket is ready
+  SocketService.onIncidentRejected((data) {
+    if (!mounted) return;
+    _loadCases();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Row(
+          children: [
+            Icon(Icons.cancel_rounded, color: Colors.white),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text('Your incident report was rejected by admin'),
+            ),
+          ],
+        ),
+        backgroundColor: const Color(0xFFC62828),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 6),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+      ),
+    );
+  });
 
+  SocketService.onIncidentApprovedForCitizen((data) {
+    if (!mounted) return;
+    _loadCases();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Row(
+          children: [
+            Icon(Icons.check_circle_rounded, color: Colors.white),
+            SizedBox(width: 8),
+            Expanded(child: Text('Your incident has been approved!')),
+          ],
+        ),
+        backgroundColor: Color(0xFF2E7D32),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 5),
+      ),
+    );
+  });
+
+  SocketService.onIncidentUpdated((data) {
+    if (mounted) _loadCases();
+  });
+
+  // Add this inside your _initializeCitizenSocket() method
+SocketService.onCaseDelivered((data) {
+  if (!mounted) return;
+  
+  print('📦 Case delivered notification received: $data');
+  
+  // Show a prominent notification
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Row(
+        children: [
+          const Icon(Icons.check_circle_rounded, color: Colors.white, size: 24),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Case Delivered Successfully!',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                Text(
+                  data['message'] ?? 'Patient has been delivered to hospital',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      backgroundColor: const Color(0xFF2E7D32), // Success green
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(seconds: 6),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+      ),
+    ),
+  );
+  
+  // Refresh the cases list to show updated status
+  _loadCases();
+});
+}
   Future<void> _loadUser() async {
     // AuthProvider is already initialized on app start, no async call needed
     final auth = context.read<AuthProvider>();
